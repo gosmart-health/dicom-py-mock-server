@@ -488,6 +488,11 @@ curl "http://127.0.0.1:8000/api/v1/synthea/patient-bundle?patient-id=S99916806"
 
 A developer utility is provided in `util/synthea_loader.py` (with shell wrappers `synthea_loader.sh` and `hapi_fhir_loader.sh`) to scan a directory of Synthea-generated FHIR JSON bundles and ingest them into either the DICOM mock server or a standard HAPI FHIR server:
 
+> ## VERY IMPORTANT
+> 
+> Use the `hapi-fhir-loader.sh` if you are loading into a HAPI FHIR server.
+> 
+
 ```bash
 # Ingest Synthea bundles into the running mock server (falls back to in-process app if live server is unreachable):
 ./synthea_loader.sh
