@@ -63,6 +63,7 @@ cover/
 *.pot
 
 # Django stuff:
+logs/
 *.log
 local_settings.py
 db.sqlite3
@@ -232,3 +233,4 @@ __marimo__/
 
 mt.yaml
 .junie/
+/logs/dicom_mock_server.log.2026-11-17
