@@ -17,12 +17,22 @@ from pydicom.encaps import encapsulate
 from pydicom.uid import (
     JPEG2000,
     UID,
+    ComputedRadiographyImageStorage,
     CTImageStorage,
+    DigitalMammographyXRayImageStorageForPresentation,
+    DigitalXRayImageStorageForPresentation,
     ExplicitVRLittleEndian,
     ImplicitVRLittleEndian,
     JPEG2000Lossless,
     JPEGBaseline8Bit,
+    MRImageStorage,
+    NuclearMedicineImageStorage,
+    PositronEmissionTomographyImageStorage,
     RLELossless,
+    SecondaryCaptureImageStorage,
+    UltrasoundImageStorage,
+    XRayAngiographicImageStorage,
+    XRayRadiofluoroscopicImageStorage,
 )
 
 from dicom_py_mock_server.config import config
@@ -38,6 +48,20 @@ from dicom_py_mock_server.services.uid_generator import (
 )
 
 logger = structlog.get_logger(__name__)
+
+# SOP class of a generated image. Other modalities are stored as secondary captures.
+SOP_CLASS_BY_MODALITY = {
+    "CR": ComputedRadiographyImageStorage,
+    "CT": CTImageStorage,
+    "DX": DigitalXRayImageStorageForPresentation,
+    "MG": DigitalMammographyXRayImageStorageForPresentation,
+    "MR": MRImageStorage,
+    "NM": NuclearMedicineImageStorage,
+    "PT": PositronEmissionTomographyImageStorage,
+    "RF": XRayRadiofluoroscopicImageStorage,
+    "US": UltrasoundImageStorage,
+    "XA": XRayAngiographicImageStorage,
+}
 
 TRANSFER_SYNTAX_MAP = {
     # Raw / Uncompressed Little Endian
@@ -682,7 +706,10 @@ class DicomGeneratorService:
 
         # File Meta Information
         file_meta = FileMetaDataset()
-        file_meta.MediaStorageSOPClassUID = CTImageStorage
+        sop_class_uid = SOP_CLASS_BY_MODALITY.get(
+            str(request.series.modality).strip().upper(), SecondaryCaptureImageStorage
+        )
+        file_meta.MediaStorageSOPClassUID = sop_class_uid
         file_meta.MediaStorageSOPInstanceUID = sop_instance_uid
         file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
 
@@ -735,7 +762,7 @@ class DicomGeneratorService:
         ds.NumberOfStudyRelatedInstances = request.num_instances
 
         # SOP Common Module
-        ds.SOPClassUID = CTImageStorage
+        ds.SOPClassUID = sop_class_uid
         ds.SOPInstanceUID = sop_instance_uid
         ds.InstanceNumber = instance_number
         ds.Modality = request.series.modality
@@ -1375,11 +1402,27 @@ class DicomGeneratorService:
             datasets.append(ds)
         return datasets
 
+    def generate_raw_and_save(self, raw_req: RawImageGeneratorRequest, target_dir: str) -> MockDicomResponse:
+        """Generate one image from explicit parameters, using every option of the request."""
+        request = MockDicomRequest(
+            patient={"patient_id": raw_req.patient_id, "patient_name": raw_req.patient_name},
+            study={"study_date": raw_req.study_date, "study_time": raw_req.study_time},
+            num_instances=1,
+            rows=raw_req.rows,
+            columns=raw_req.columns,
+            transfer_syntax=raw_req.transfer_syntax,
+            burn_in_text=True,
+            stress=raw_req.stress,
+            include_slice_overlay=raw_req.include_slice_overlay,
+        )
+        return self.generate_and_save(request, target_dir=target_dir, first_instance_number=raw_req.image_number)
+
     def generate_and_save(
         self,
         request: MockDicomRequest,
         target_dir: str,
         stress: bool | None = None,
+        first_instance_number: int = 1,
     ) -> MockDicomResponse:
         """Generate a batch of DICOM files and save them to target_dir."""
         out_path = Path(target_dir)
@@ -1426,7 +1469,7 @@ class DicomGeneratorService:
                 ds.save_as(fn, enforce_file_format=True)
                 saved_files.append(str(fn.resolve()))
         else:
-            for i in range(1, request.num_instances + 1):
+            for i in range(first_instance_number, first_instance_number + request.num_instances):
                 ds = self.create_dicom_file(
                     request,
                     instance_number=i,

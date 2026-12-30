@@ -51,16 +51,7 @@ def generate_mock_dicom(request: MockDicomRequest):
 def generate_raw_dicom_image(request: RawImageGeneratorRequest):
     """Generate a 16-bit 512x512 raw DICOM image with burned-in patient/study metadata strings."""
     try:
-        mock_req = MockDicomRequest(
-            patient={"patient_id": request.patient_id, "patient_name": request.patient_name},
-            study={"study_date": request.study_date, "study_time": request.study_time},
-            num_instances=1,
-            rows=request.rows,
-            columns=request.columns,
-            transfer_syntax=request.transfer_syntax,
-            burn_in_text=True,
-        )
-        response = generator_service.generate_and_save(mock_req, target_dir=config.storage_dir)
+        response = generator_service.generate_raw_and_save(request, target_dir=config.storage_dir)
         return response
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to generate raw DICOM image: {exc!s}") from exc
