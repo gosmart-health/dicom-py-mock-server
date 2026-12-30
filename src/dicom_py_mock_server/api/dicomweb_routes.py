@@ -182,11 +182,11 @@ def wado_get_study_metadata(
     transfer_syntax: str | None = Query(None, alias="transferSyntax"),
     transfer_syntax_hyphen: str | None = Query(None, alias="transfer-syntax"),
     transfer_syntax_snake: str | None = Query(None, alias="transfer_syntax"),
-    limit: int | None = Query(None, alias="limit", ge=1),
-    slices: int | None = Query(None, alias="slices", ge=1),
-    count: int | None = Query(None, alias="count", ge=1),
-    num_instances: int | None = Query(None, alias="numInstances", ge=1),
-    num_instances_snake: int | None = Query(None, alias="num_instances", ge=1),
+    limit: int | None = Query(None, alias="limit", ge=1, le=1024),
+    slices: int | None = Query(None, alias="slices", ge=1, le=1024),
+    count: int | None = Query(None, alias="count", ge=1, le=1024),
+    num_instances: int | None = Query(None, alias="numInstances", ge=1, le=1024),
+    num_instances_snake: int | None = Query(None, alias="num_instances", ge=1, le=1024),
 ):
     """WADO-RS: Retrieve metadata for all instances in a study as DICOM JSON."""
     req_slices = limit or slices or count or num_instances or num_instances_snake
@@ -221,11 +221,11 @@ def wado_get_series_metadata(
     transfer_syntax: str | None = Query(None, alias="transferSyntax"),
     transfer_syntax_hyphen: str | None = Query(None, alias="transfer-syntax"),
     transfer_syntax_snake: str | None = Query(None, alias="transfer_syntax"),
-    limit: int | None = Query(None, alias="limit", ge=1),
-    slices: int | None = Query(None, alias="slices", ge=1),
-    count: int | None = Query(None, alias="count", ge=1),
-    num_instances: int | None = Query(None, alias="numInstances", ge=1),
-    num_instances_snake: int | None = Query(None, alias="num_instances", ge=1),
+    limit: int | None = Query(None, alias="limit", ge=1, le=1024),
+    slices: int | None = Query(None, alias="slices", ge=1, le=1024),
+    count: int | None = Query(None, alias="count", ge=1, le=1024),
+    num_instances: int | None = Query(None, alias="numInstances", ge=1, le=1024),
+    num_instances_snake: int | None = Query(None, alias="num_instances", ge=1, le=1024),
 ):
     """WADO-RS: Retrieve metadata for all instances in a series as DICOM JSON."""
     req_slices = limit or slices or count or num_instances or num_instances_snake
@@ -299,11 +299,11 @@ def wado_retrieve_study(
     transfer_syntax: str | None = Query(None, alias="transferSyntax"),
     transfer_syntax_hyphen: str | None = Query(None, alias="transfer-syntax"),
     transfer_syntax_snake: str | None = Query(None, alias="transfer_syntax"),
-    limit: int | None = Query(None, alias="limit", ge=1),
-    slices: int | None = Query(None, alias="slices", ge=1),
-    count: int | None = Query(None, alias="count", ge=1),
-    num_instances: int | None = Query(None, alias="numInstances", ge=1),
-    num_instances_snake: int | None = Query(None, alias="num_instances", ge=1),
+    limit: int | None = Query(None, alias="limit", ge=1, le=1024),
+    slices: int | None = Query(None, alias="slices", ge=1, le=1024),
+    count: int | None = Query(None, alias="count", ge=1, le=1024),
+    num_instances: int | None = Query(None, alias="numInstances", ge=1, le=1024),
+    num_instances_snake: int | None = Query(None, alias="num_instances", ge=1, le=1024),
 ):
     """WADO-RS: Retrieve all instances in a study as multipart/related; type=application/dicom."""
     req_slices = limit or slices or count or num_instances or num_instances_snake
@@ -334,11 +334,11 @@ def wado_retrieve_series(
     transfer_syntax: str | None = Query(None, alias="transferSyntax"),
     transfer_syntax_hyphen: str | None = Query(None, alias="transfer-syntax"),
     transfer_syntax_snake: str | None = Query(None, alias="transfer_syntax"),
-    limit: int | None = Query(None, alias="limit", ge=1),
-    slices: int | None = Query(None, alias="slices", ge=1),
-    count: int | None = Query(None, alias="count", ge=1),
-    num_instances: int | None = Query(None, alias="numInstances", ge=1),
-    num_instances_snake: int | None = Query(None, alias="num_instances", ge=1),
+    limit: int | None = Query(None, alias="limit", ge=1, le=1024),
+    slices: int | None = Query(None, alias="slices", ge=1, le=1024),
+    count: int | None = Query(None, alias="count", ge=1, le=1024),
+    num_instances: int | None = Query(None, alias="numInstances", ge=1, le=1024),
+    num_instances_snake: int | None = Query(None, alias="num_instances", ge=1, le=1024),
 ):
     """WADO-RS: Retrieve all instances in a series as multipart/related; type=application/dicom."""
     req_slices = limit or slices or count or num_instances or num_instances_snake
@@ -388,7 +388,7 @@ def wado_retrieve_instance(
     # Check if client explicitly wants a direct non-multipart application/dicom response
     if accept and "multipart" not in accept.lower() and "application/dicom" in accept.lower():
         if req_ts and getattr(getattr(dataset, "file_meta", None), "TransferSyntaxUID", None) != req_ts:
-            dataset = DicomGeneratorService.apply_transfer_syntax(dataset, req_ts)
+            dataset = DicomGeneratorService.converted_to_transfer_syntax(dataset, req_ts)
         buf = io.BytesIO()
         dataset.save_as(buf, enforce_file_format=True)
         return Response(content=buf.getvalue(), media_type="application/dicom")
@@ -566,7 +566,7 @@ def wado_uri_retrieve(
 
     target_ts = transfer_syntax or transfer_syntax_hyphen or transfer_syntax_snake
     if target_ts:
-        dataset = DicomGeneratorService.apply_transfer_syntax(dataset, target_ts)
+        dataset = DicomGeneratorService.converted_to_transfer_syntax(dataset, target_ts)
 
     buf = io.BytesIO()
     dataset.save_as(buf, enforce_file_format=True)

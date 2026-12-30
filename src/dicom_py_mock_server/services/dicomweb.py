@@ -1,11 +1,12 @@
 """Service implementing DICOMweb QIDO-RS, WADO-RS, and WADO-URI functionality."""
 
+import copy
 import io
 import re
 import uuid
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import pydicom
@@ -19,6 +20,7 @@ from dicom_py_mock_server.services.generator import (
     TRANSFER_SYNTAX_MAP,
     DicomGeneratorService,
     resolve_transfer_syntax,
+    split_frames,
 )
 from dicom_py_mock_server.services.mwl_generator import MwlGeneratorService
 
@@ -30,6 +32,17 @@ _UID_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 def _is_safe_uid(uid: str) -> bool:
     """Return whether uid has only dot-separated digits (max 64 chars) and is safe to use as a path component."""
     return len(uid) <= 64 and _UID_PATTERN.fullmatch(uid) is not None
+
+
+class _CachedStudy(NamedTuple):
+    """A complete study, with the worklist entries it was generated from."""
+
+    entries: list[dict[str, Any]]
+    datasets: list[Dataset]
+
+    def is_current(self, entries: list[dict[str, Any]]) -> bool:
+        """Return whether the worklist still holds exactly the entries this study was generated from."""
+        return len(self.entries) == len(entries) and all(a is b for a, b in zip(self.entries, entries, strict=True))
 
 
 class DicomWebService:
@@ -47,10 +60,11 @@ class DicomWebService:
         self.storage_dir = Path(storage_dir or config.storage_dir)
         self.received_dir = Path(received_dir or config.received_dir)
         self._study_transfer_syntaxes: dict[str, str] = {}
-        self._stress_study_cache: dict[str, list[Dataset]] = {}
-        self._study_cache: OrderedDict[tuple[str, str, bool], list[Dataset]] = OrderedDict()
+        self._stress_study_cache: dict[str, _CachedStudy] = {}
+        self._study_cache: OrderedDict[tuple[str, str, bool], _CachedStudy] = OrderedDict()
         self._study_cache_max_size: int = 50
         self._stow_datasets: dict[str, Dataset] = {}
+        self.generator_service.study_saved_listeners.append(self.clear_cache)
 
     def clear_cache(self, study_uid: str | None = None, clear_stow: bool = False) -> None:
         """Clear cached transfer syntaxes and study instances."""
@@ -635,122 +649,15 @@ class DicomWebService:
         requested_transfer_syntax: str | None = None,
         stress: bool | None = None,
     ) -> list[Dataset]:
-        """Get all full instance datasets for a StudyInstanceUID.
+        """Get the full instance datasets of a study, in the requested transfer syntax.
 
-        If num_instances is specified, limits or configures the number of slices to generate/retrieve (up to 1024).
-        Otherwise, follows the actual number of slices generated for the study without arbitrary clamping.
-        Cached across repetitive WADO requests for the same study/series to avoid redundant transcoding.
+        num_instances returns only the first instances. For a study with a single worklist series, it can
+        also ask for more slices than the study defines (up to 1024), which are then synthesized.
+
+        Only complete studies are cached, so a limited request never affects a later one. Returned
+        datasets are shared with the cache and must not be modified.
         """
-        is_stress = stress if stress is not None else getattr(config, "stress", False)
-
-        default_entry_ts: str | None = None
-        if self.mwl_service:
-            matched_for_ts = self.mwl_service.find_study_series_entries(study_uid=study_uid)
-            if matched_for_ts:
-                first_entry = matched_for_ts[0]
-                default_entry_ts = first_entry.get("transfer_syntax")
-                if not default_entry_ts and not getattr(config, "synthetic_mode", False):
-                    ts_series = first_entry.get("template_series")
-                    ts_ds = first_entry.get("template_dataset")
-                    default_entry_ts = getattr(ts_series, "transfer_syntax", None) or (
-                        str(getattr(getattr(ts_ds, "file_meta", None), "TransferSyntaxUID", "")) or None
-                    )
-
-        if is_stress:
-            if study_uid in self._study_transfer_syntaxes:
-                effective_ts = self._study_transfer_syntaxes[study_uid]
-            else:
-                effective_ts = (
-                    requested_transfer_syntax
-                    or default_entry_ts
-                    or getattr(config, "transfer_syntax", "JPEG2000_LOSSLESS")
-                )
-                self._study_transfer_syntaxes[study_uid] = effective_ts
-
-            if study_uid in self._stress_study_cache:
-                cached = self._stress_study_cache[study_uid]
-                if num_instances is not None and len(cached) > num_instances:
-                    return cached[:num_instances]
-                return cached
-        else:
-            effective_ts = requested_transfer_syntax
-
-        # Determine canonical transfer syntax UID for cache key
-        lookup_ts = effective_ts or default_entry_ts or getattr(config, "transfer_syntax", "JPEG2000_LOSSLESS")
-
-        target_ts_uid = str(resolve_transfer_syntax(lookup_ts))
-        cache_key = (str(study_uid), target_ts_uid, is_stress)
-
-        if cache_key in self._study_cache:
-            cached = self._study_cache[cache_key]
-            if num_instances is None or len(cached) >= num_instances:
-                self._study_cache.move_to_end(cache_key)
-                logger.debug(
-                    "wado_study_cache_hit",
-                    study_uid=study_uid,
-                    transfer_syntax=target_ts_uid,
-                    cached_instances=len(cached),
-                    requested_instances=num_instances,
-                )
-                if num_instances is not None and len(cached) > num_instances:
-                    return cached[:num_instances]
-                return cached
-
-        logger.debug(
-            "wado_study_cache_miss",
-            study_uid=study_uid,
-            transfer_syntax=target_ts_uid,
-            requested_instances=num_instances,
-        )
-
-        datasets: list[Dataset] = []
-
-        # 1. Search in MWL and Synthea study/series entries
-        if self.mwl_service:
-            matched_entries = self.mwl_service.find_study_series_entries(study_uid=study_uid)
-            for entry in matched_entries:
-                entry_instances = num_instances or entry.get("num_instances")
-                inst_list = DicomGeneratorService.create_instances_from_mwl(
-                    entry,
-                    num_instances=entry_instances,
-                    transfer_syntax=effective_ts,
-                    stress=is_stress,
-                )
-                datasets.extend(inst_list)
-
-        # 2. Check stored files on disk
-        disk_datasets = [
-            ds for ds in self._read_stored_datasets() if str(getattr(ds, "StudyInstanceUID", "")) == str(study_uid)
-        ]
-        if disk_datasets:
-            existing_sops = {str(getattr(d, "SOPInstanceUID", "")) for d in datasets}
-            for d_ds in disk_datasets:
-                if str(getattr(d_ds, "SOPInstanceUID", "")) not in existing_sops:
-                    datasets.append(d_ds)
-
-        # 3. Check in-memory STOW-RS received datasets
-        stow_instances = [
-            ds for ds in self._stow_datasets.values() if str(getattr(ds, "StudyInstanceUID", "")) == str(study_uid)
-        ]
-        if stow_instances:
-            existing_sops = {str(getattr(d, "SOPInstanceUID", "")) for d in datasets}
-            for s_ds in stow_instances:
-                if str(getattr(s_ds, "SOPInstanceUID", "")) not in existing_sops:
-                    datasets.append(s_ds)
-
-        if is_stress and datasets:
-            self._stress_study_cache[study_uid] = datasets
-
-        if datasets:
-            self._study_cache[cache_key] = datasets
-            self._study_cache.move_to_end(cache_key)
-            if len(self._study_cache) > self._study_cache_max_size:
-                self._study_cache.popitem(last=False)
-
-        if num_instances is not None and len(datasets) > num_instances:
-            datasets = datasets[:num_instances]
-
-        return datasets
+        return self._get_datasets(study_uid, None, num_instances, requested_transfer_syntax, stress)
 
     def get_series_datasets(
         self,
@@ -760,17 +667,155 @@ class DicomWebService:
         requested_transfer_syntax: str | None = None,
         stress: bool | None = None,
     ) -> list[Dataset]:
-        """Get all full instance datasets for a StudyInstanceUID and SeriesInstanceUID."""
-        all_study_ds = self.get_study_datasets(
-            study_uid,
-            num_instances=num_instances,
-            requested_transfer_syntax=requested_transfer_syntax,
-            stress=stress,
+        """Get the full instance datasets of a series. Parameters behave as in get_study_datasets."""
+        return self._get_datasets(study_uid, series_uid, num_instances, requested_transfer_syntax, stress)
+
+    def _get_datasets(
+        self,
+        study_uid: str,
+        series_uid: str | None,
+        num_instances: int | None,
+        requested_transfer_syntax: str | None,
+        stress: bool | None,
+    ) -> list[Dataset]:
+        """Return a study or one of its series from the cache, or collect it."""
+        is_stress = stress if stress is not None else getattr(config, "stress", False)
+        entries = self.mwl_service.find_study_series_entries(study_uid=study_uid) if self.mwl_service else []
+
+        default_entry_ts: str | None = None
+        if entries:
+            default_entry_ts = entries[0].get("transfer_syntax")
+            if not default_entry_ts and not getattr(config, "synthetic_mode", False):
+                ts_series = entries[0].get("template_series")
+                ts_ds = entries[0].get("template_dataset")
+                default_entry_ts = getattr(ts_series, "transfer_syntax", None) or (
+                    str(getattr(getattr(ts_ds, "file_meta", None), "TransferSyntaxUID", "")) or None
+                )
+
+        effective_ts = requested_transfer_syntax
+        if is_stress:
+            # The first request of a study decides its transfer syntax for all later ones
+            effective_ts = self._study_transfer_syntaxes.setdefault(
+                study_uid,
+                requested_transfer_syntax
+                or default_entry_ts
+                or getattr(config, "transfer_syntax", "JPEG2000_LOSSLESS"),
+            )
+
+        # Determine canonical transfer syntax UID for cache key
+        lookup_ts = effective_ts or default_entry_ts or getattr(config, "transfer_syntax", "JPEG2000_LOSSLESS")
+        target_ts_uid = str(resolve_transfer_syntax(lookup_ts))
+        cache_key = (str(study_uid), target_ts_uid, is_stress)
+
+        cached = (self._stress_study_cache.get(study_uid) if is_stress else None) or self._study_cache.get(cache_key)
+        if cached and not cached.is_current(entries):
+            logger.debug("wado_study_cache_stale", study_uid=study_uid, transfer_syntax=target_ts_uid)
+            self._study_cache.pop(cache_key, None)
+            self._stress_study_cache.pop(study_uid, None)
+            cached = None
+
+        if cached:
+            datasets = [ds for ds in cached.datasets if self._in_series(ds, series_uid)]
+            if num_instances is None or num_instances <= len(datasets):
+                if cache_key in self._study_cache:
+                    self._study_cache.move_to_end(cache_key)
+                logger.debug(
+                    "wado_study_cache_hit",
+                    study_uid=study_uid,
+                    transfer_syntax=target_ts_uid,
+                    cached_instances=len(cached.datasets),
+                    requested_instances=num_instances,
+                )
+                return datasets[:num_instances]
+
+        logger.debug(
+            "wado_study_cache_miss",
+            study_uid=study_uid,
+            transfer_syntax=target_ts_uid,
+            requested_instances=num_instances,
         )
-        matched = [ds for ds in all_study_ds if str(getattr(ds, "SeriesInstanceUID", "")) == str(series_uid)]
-        if num_instances is not None and len(matched) > num_instances:
-            matched = matched[:num_instances]
-        return matched
+
+        if num_instances is not None:
+            # Collect only what is needed. The result is incomplete, so it must not be cached.
+            return self._collect_datasets(study_uid, series_uid, entries, num_instances, effective_ts, is_stress)
+
+        study = self._collect_datasets(study_uid, None, entries, None, effective_ts, is_stress)
+        if study:
+            if is_stress:
+                self._stress_study_cache[study_uid] = _CachedStudy(entries, study)
+            self._study_cache[cache_key] = _CachedStudy(entries, study)
+            self._study_cache.move_to_end(cache_key)
+            if len(self._study_cache) > self._study_cache_max_size:
+                self._study_cache.popitem(last=False)
+        return [ds for ds in study if self._in_series(ds, series_uid)]
+
+    @staticmethod
+    def _in_series(ds: Dataset, series_uid: str | None) -> bool:
+        """Return whether ds belongs to the series. Without a series UID, every dataset matches."""
+        return series_uid is None or str(getattr(ds, "SeriesInstanceUID", "")) == str(series_uid)
+
+    def _collect_datasets(
+        self,
+        study_uid: str,
+        series_uid: str | None,
+        entries: list[dict[str, Any]],
+        num_instances: int | None,
+        transfer_syntax: str | None,
+        is_stress: bool,
+    ) -> list[Dataset]:
+        """Generate and read the datasets of a study or series, stopping after num_instances."""
+        datasets: list[Dataset] = []
+
+        # 1. Worklist and Synthea series, generated on the fly
+        wanted = [e for e in entries if series_uid is None or str(e.get("series_uid", "")) == str(series_uid)]
+        for entry in wanted:
+            count = entry.get("num_instances")
+            if num_instances is not None:
+                remaining = num_instances - len(datasets)
+                if remaining <= 0:
+                    break
+                count = remaining if len(wanted) == 1 or not count else min(count, remaining)
+            generated = DicomGeneratorService.create_instances_from_mwl(
+                entry, num_instances=count, transfer_syntax=transfer_syntax, stress=is_stress
+            )
+            series_size = max(int(entry.get("num_instances") or 0), len(generated))
+            for ds in generated:
+                # Describe the whole series, even when only part of it was requested
+                ds.NumberOfSeriesRelatedInstances = series_size
+                ds.NumberOfStudyRelatedInstances = series_size
+            datasets.extend(generated)
+
+        # 2. Files on disk, then 3. STOW-RS instances held in memory
+        seen_sops = {str(getattr(ds, "SOPInstanceUID", "")) for ds in datasets}
+        for ds in [*self._read_stored_datasets(), *self._stow_datasets.values()]:
+            if num_instances is not None and len(datasets) >= num_instances:
+                break
+            sop_uid = str(getattr(ds, "SOPInstanceUID", ""))
+            if str(getattr(ds, "StudyInstanceUID", "")) != str(study_uid) or sop_uid in seen_sops:
+                continue
+            if not self._in_series(ds, series_uid):
+                continue
+            seen_sops.add(sop_uid)
+            datasets.append(self._convert_stored(ds, transfer_syntax))
+
+        return datasets
+
+    @staticmethod
+    def _convert_stored(ds: Dataset, transfer_syntax: str | None) -> Dataset:
+        """Return a stored dataset in the requested transfer syntax, or unchanged if it cannot be converted."""
+        has_pixel_data = (0x7FE0, 0x0010) in ds or (0x7FE0, 0x0008) in ds or (0x7FE0, 0x0009) in ds
+        if not transfer_syntax or not has_pixel_data:
+            return ds
+        try:
+            return DicomGeneratorService.converted_to_transfer_syntax(ds, transfer_syntax)
+        except Exception as exc:
+            logger.warning(
+                "stored_dataset_conversion_failed",
+                sop_instance_uid=str(getattr(ds, "SOPInstanceUID", "")),
+                transfer_syntax=transfer_syntax,
+                error=str(exc),
+            )
+            return ds
 
     def get_instance_dataset(
         self,
@@ -795,39 +840,18 @@ class DicomWebService:
 
     @staticmethod
     def get_metadata(datasets: list[Dataset], requested_transfer_syntax: str | None = None) -> list[dict[str, Any]]:
-        """Extract metadata (omitting PixelData and bulk data) in DICOM JSON format."""
+        """Extract metadata (omitting PixelData and bulk data) in DICOM JSON format.
+
+        Datasets that are not yet in the requested transfer syntax are converted first, so that the
+        metadata matches what a retrieval in that syntax returns. The given datasets are not modified.
+        """
+        bulk_tags = ((0x7FE0, 0x0010), (0x7FE0, 0x0001))
         metadata_list = []
         for ds in datasets:
+            converted = DicomWebService._convert_stored(ds, requested_transfer_syntax)
             # Fast copy omitting PixelData to avoid duplicating large byte arrays
-            if (0x7FE0, 0x0010) in ds or (0x7FE0, 0x0001) in ds:
-                ds_copy = Dataset({k: v for k, v in ds.items() if k not in ((0x7FE0, 0x0010), (0x7FE0, 0x0001))})
-                if hasattr(ds, "file_meta"):
-                    ds_copy.file_meta = ds.file_meta
-            else:
-                ds_copy = Dataset(ds)
-                if hasattr(ds, "file_meta"):
-                    ds_copy.file_meta = ds.file_meta
-
-            has_pixel_data = (0x7FE0, 0x0010) in ds or (0x7FE0, 0x0008) in ds or (0x7FE0, 0x0009) in ds
-            if requested_transfer_syntax and has_pixel_data:
-                target_uid = resolve_transfer_syntax(requested_transfer_syntax)
-                if hasattr(ds_copy, "file_meta"):
-                    ds_copy.file_meta.TransferSyntaxUID = target_uid
-                if target_uid == JPEGBaseline8Bit:
-                    ds_copy.BitsAllocated = 8
-                    ds_copy.BitsStored = 8
-                    ds_copy.HighBit = 7
-                    ds_copy.WindowCenter = 128
-                    ds_copy.WindowWidth = 256
-                    ds_copy.PhotometricInterpretation = "MONOCHROME2"
-                    ds_copy.SamplesPerPixel = 1
-                    ds_copy.PixelRepresentation = 0
-            elif not has_pixel_data:
-                if hasattr(ds_copy, "file_meta") and ds_copy.file_meta:
-                    curr_ts = getattr(ds_copy.file_meta, "TransferSyntaxUID", None)
-                    if not curr_ts or str(curr_ts) not in (str(ExplicitVRLittleEndian), "1.2.840.10008.1.2"):
-                        ds_copy.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
-            metadata_list.append(ds_copy.to_json_dict(suppress_invalid_tags=True))
+            metadata = Dataset({tag: elem for tag, elem in converted.items() if tag not in bulk_tags})
+            metadata_list.append(metadata.to_json_dict(suppress_invalid_tags=True))
         return metadata_list
 
     def encode_multipart_related(
@@ -857,8 +881,10 @@ class DicomWebService:
             has_pixel_data = (0x7FE0, 0x0010) in ds or (0x7FE0, 0x0008) in ds or (0x7FE0, 0x0009) in ds
             target_ts = effective_target_ts if has_pixel_data else None
             if target_ts and getattr(getattr(ds, "file_meta", None), "TransferSyntaxUID", None) != target_ts:
-                ds = DicomGeneratorService.apply_transfer_syntax(ds, target_ts)
+                ds = self._convert_stored(ds, target_ts)
             elif not has_pixel_data:
+                ds = copy.copy(ds)
+                ds.file_meta = copy.deepcopy(getattr(ds, "file_meta", None))
                 if not hasattr(ds, "file_meta") or ds.file_meta is None:
                     ds.file_meta = FileMetaDataset()
                 curr_ts = getattr(ds.file_meta, "TransferSyntaxUID", None)
@@ -906,15 +932,16 @@ class DicomWebService:
             cols = getattr(dataset, "Columns", 512)
             arr = np.zeros((rows, cols), dtype=np.uint8)
 
-        if arr.ndim == 3 and arr.shape[0] > 1:
-            # Multi-frame dataset
-            idx = max(0, min(frame - 1, arr.shape[0] - 1))
-            arr = arr[idx]
+        is_color = getattr(dataset, "SamplesPerPixel", 1) == 3 and arr.shape[-1] == 3
+        frames = split_frames(arr, 3 if is_color else 1)
+        arr = frames[max(0, min(frame - 1, len(frames) - 1))]
 
-        # Normalize pixel values to 0-255 uint8
+        # Normalize pixel values to 0-255 uint8. Stretching 8-bit color would change the colors.
         arr_min = float(arr.min())
         arr_max = float(arr.max())
-        if arr_max > arr_min:
+        if is_color and arr.dtype == np.uint8:
+            norm_arr = arr
+        elif arr_max > arr_min:
             norm_arr = ((arr - arr_min) / (arr_max - arr_min) * 255.0).astype(np.uint8)
         else:
             norm_arr = np.zeros(arr.shape, dtype=np.uint8)
@@ -956,7 +983,6 @@ class DicomWebService:
             JPEG2000,
             ExplicitVRLittleEndian,
             JPEG2000Lossless,
-            JPEGBaseline8Bit,
             RLELossless,
         )
 

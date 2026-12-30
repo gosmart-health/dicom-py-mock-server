@@ -5,6 +5,7 @@ import functools
 import io
 import random
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -289,8 +290,36 @@ def get_random_study_description(modality: str) -> str:
     return random.choice(descriptions)
 
 
+def split_frames(arr: np.ndarray, samples_per_pixel: int) -> list[np.ndarray]:
+    """Split a pixel array into single frames of shape (rows, columns) or (rows, columns, samples)."""
+    frame_ndim = 3 if samples_per_pixel > 1 else 2
+    return list(arr) if arr.ndim > frame_ndim else [arr]
+
+
+def scale_to_8bit(arr: np.ndarray) -> np.ndarray:
+    """Convert pixel values to 8 bits without wrapping around.
+
+    Values up to 8 and 12 bits keep their absolute scale. Signed or wider data has no fixed display
+    range, so it is stretched from its own minimum and maximum.
+    """
+    if arr.dtype == np.uint8:
+        return arr
+    low, high = float(arr.min()), float(arr.max())
+    if low >= 0 and high <= 255:
+        return arr.astype(np.uint8)
+    if low >= 0 and high <= 4095:
+        return (arr.astype(np.uint16) >> 4).astype(np.uint8)
+    if high == low:
+        return np.zeros(arr.shape, dtype=np.uint8)
+    return ((arr.astype(np.float64) - low) / (high - low) * 255.0).astype(np.uint8)
+
+
 class DicomGeneratorService:
     """Service to create pydicom Datasets from Pydantic request models."""
+
+    def __init__(self) -> None:
+        # Called with the StudyInstanceUID after new files of that study are written to disk
+        self.study_saved_listeners: list[Callable[[str], None]] = []
 
     @staticmethod
     @functools.lru_cache(maxsize=32)
@@ -359,7 +388,11 @@ class DicomGeneratorService:
         if base_image is not None:
             base_arr = base_image.copy()
             orig_dtype = base_arr.dtype
-            if orig_dtype == np.uint8 or is_8bit:
+            if base_arr.ndim == 3:
+                img = Image.fromarray(base_arr.astype(np.uint8))
+                if text_val is None:
+                    text_val = 255
+            elif orig_dtype == np.uint8 or is_8bit:
                 img = Image.fromarray(base_arr.astype(np.uint8), mode="L")
                 if text_val is None:
                     text_val = 255
@@ -380,6 +413,7 @@ class DicomGeneratorService:
                 text_val = 255 if is_8bit else 4095
 
         draw = ImageDraw.Draw(img)
+        fill = (text_val,) * 3 if img.mode == "RGB" else text_val
 
         try:
             font = ImageFont.load_default(size=18)
@@ -400,7 +434,7 @@ class DicomGeneratorService:
         x = 16
         y = 16
         for line in labels:
-            draw.text((x, y), line, fill=text_val, font=font)
+            draw.text((x, y), line, fill=fill, font=font)
             if hasattr(font, "getbbox"):
                 bbox = font.getbbox(line)
                 line_height = bbox[3] - bbox[1] if bbox else 18
@@ -411,8 +445,19 @@ class DicomGeneratorService:
         return np.array(img).astype(orig_dtype)
 
     @classmethod
+    def converted_to_transfer_syntax(cls, ds: Any, syntax_name: str) -> Any:
+        """Return ds in the requested transfer syntax without ever modifying ds itself.
+
+        Use this for datasets that are cached or stored, because apply_transfer_syntax converts in place.
+        """
+        current = getattr(getattr(ds, "file_meta", None), "TransferSyntaxUID", None)
+        if current is not None and current == resolve_transfer_syntax(syntax_name):
+            return ds
+        return cls.apply_transfer_syntax(copy.deepcopy(ds), syntax_name)
+
+    @classmethod
     def apply_transfer_syntax(cls, ds: FileDataset, syntax_name: str | None = None) -> FileDataset:
-        """Convert or set dataset Transfer Syntax UID and encode pixel data accordingly."""
+        """Convert or set dataset Transfer Syntax UID and encode pixel data accordingly, modifying ds in place."""
         has_pixel_data = (0x7FE0, 0x0010) in ds or (0x7FE0, 0x0008) in ds or (0x7FE0, 0x0009) in ds
         if not has_pixel_data:
             # Non-image objects (GSPS, SR, etc.) do not have pixel data and cannot be compressed with image codecs.
@@ -494,19 +539,17 @@ class DicomGeneratorService:
             if arr.ndim == 1 and hasattr(ds, "Rows") and hasattr(ds, "Columns"):
                 arr = arr.reshape((ds.Rows, ds.Columns))
 
-            if arr.dtype == np.uint8 or arr.max() <= 255:
-                arr8 = arr.astype(np.uint8)
-            else:
-                arr8 = (arr >> 4).astype(np.uint8)
-
-            img = Image.fromarray(arr8, mode="L")
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=95)
-            jpeg_bytes = buf.getvalue()
+            is_color = getattr(ds, "SamplesPerPixel", 1) == 3
+            jpeg_frames = []
+            for frame in split_frames(scale_to_8bit(arr), 3 if is_color else 1):
+                buf = io.BytesIO()
+                # subsampling=1 is 4:2:2, matching the YBR_FULL_422 label below. It is ignored for grayscale.
+                Image.fromarray(frame).save(buf, format="JPEG", quality=95, subsampling=1)
+                jpeg_frames.append(buf.getvalue())
 
             ds.file_meta.TransferSyntaxUID = JPEGBaseline8Bit
-            ds.PhotometricInterpretation = "MONOCHROME2"
-            ds.SamplesPerPixel = 1
+            ds.PhotometricInterpretation = "YBR_FULL_422" if is_color else "MONOCHROME2"
+            ds.SamplesPerPixel = 3 if is_color else 1
             ds.PixelRepresentation = 0
             ds.BitsAllocated = 8
             ds.BitsStored = 8
@@ -519,11 +562,13 @@ class DicomGeneratorService:
             ds.add_new(0x00280107, "US", 255)
             if (0x0028, 0x0120) in ds:
                 del ds[0x0028, 0x0120]
-            if (0x0028, 0x0006) in ds:
+            if is_color:
+                ds.PlanarConfiguration = 0
+            elif (0x0028, 0x0006) in ds:
                 del ds[0x0028, 0x0006]
             ds.LossyImageCompression = "01"
             ds.LossyImageCompressionMethod = "ISO_10918_1"
-            ds.PixelData = encapsulate([jpeg_bytes])
+            ds.PixelData = encapsulate(jpeg_frames)
 
         elif target_uid in (JPEG2000Lossless, JPEG2000, RLELossless):
             try:
@@ -875,26 +920,28 @@ class DicomGeneratorService:
                 return cls.apply_transfer_syntax(ds, syntax_name)
 
             orig_pixel_array = ds.pixel_array
-            if orig_pixel_array.ndim > 2:
-                orig_pixel_array = orig_pixel_array[0] if orig_pixel_array.ndim == 4 else orig_pixel_array[:, :, 0]
-                if orig_pixel_array.ndim > 2:
-                    orig_pixel_array = orig_pixel_array[:, :, 0]
-            rows = orig_pixel_array.shape[0]
-            cols = orig_pixel_array.shape[1]
-            ds.Rows = rows
-            ds.Columns = cols
-            pixel_matrix = cls.burn_metadata_text(
-                rows=rows,
-                cols=cols,
-                patient_name=p_name,
-                patient_id=p_id,
-                study_date=s_date,
-                study_time=s_time,
-                image_number=image_number,
-                is_8bit=(orig_pixel_array.dtype == np.uint8),
-                base_image=orig_pixel_array,
-                include_slice_overlay=include_slice_overlay,
-            )
+            is_color = getattr(ds, "SamplesPerPixel", 1) == 3
+            burned_frames = [
+                cls.burn_metadata_text(
+                    rows=frame.shape[0],
+                    cols=frame.shape[1],
+                    patient_name=p_name,
+                    patient_id=p_id,
+                    study_date=s_date,
+                    study_time=s_time,
+                    image_number=image_number,
+                    is_8bit=(frame.dtype == np.uint8),
+                    base_image=frame,
+                    include_slice_overlay=include_slice_overlay,
+                )
+                for frame in split_frames(orig_pixel_array, 3 if is_color else 1)
+            ]
+            pixel_matrix = np.stack(burned_frames)
+            ds.Rows, ds.Columns = burned_frames[0].shape[:2]
+            if is_color:
+                # pixel_array returns interleaved RGB, whatever color space the template was stored in
+                ds.PhotometricInterpretation = "RGB"
+                ds.PlanarConfiguration = 0
         else:
             ds.Rows = rows
             ds.Columns = cols
@@ -1398,6 +1445,9 @@ class DicomGeneratorService:
             num_instances=len(saved_files),
             transfer_syntax=request.transfer_syntax or getattr(config, "transfer_syntax", "JPEG2000_LOSSLESS"),
         )
+
+        for notify in self.study_saved_listeners:
+            notify(study_uid)
 
         return MockDicomResponse(
             success=True,
