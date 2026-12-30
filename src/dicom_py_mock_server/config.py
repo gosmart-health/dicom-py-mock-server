@@ -206,6 +206,16 @@ class AppConfig(BaseSettings):
         validation_alias=AliasChoices("GOSMART_MS_HL7_ENABLED", "HL7_ENABLED"),
         description="Enable HL7 v2 MLLP socket listener",
     )
+    scp_host: str = Field(
+        default="0.0.0.0",
+        validation_alias=AliasChoices("GOSMART_MS_SCP_HOST", "SCP_HOST"),
+        description="DICOM SCP listener host address. All interfaces by default, so that other devices can connect",
+    )
+    cors_origins: str = Field(
+        default="*",
+        validation_alias=AliasChoices("GOSMART_MS_CORS_ORIGINS", "CORS_ORIGINS"),
+        description="Comma-separated browser origins allowed to call the HTTP API, or * for any",
+    )
     hl7_host: str = Field(
         default="0.0.0.0",
         validation_alias=AliasChoices("GOSMART_MS_HL7_HOST", "HL7_HOST"),

@@ -19,7 +19,7 @@ from dicom_py_mock_server.models.dicom import (
 )
 from dicom_py_mock_server.services.generator import DicomGeneratorService
 from dicom_py_mock_server.services.mwl_generator import MwlGeneratorService
-from dicom_py_mock_server.services.scp import DicomScpService
+from dicom_py_mock_server.services.scp import DicomScpService, ScpStartError
 
 router = APIRouter()
 generator_service = DicomGeneratorService()
@@ -72,7 +72,10 @@ def get_scp_status():
 @router.post("/api/v1/scp/start", response_model=ScpStatusResponse)
 def start_scp():
     """Start DICOM SCP listener using pynetdicom."""
-    return scp_service.start()
+    try:
+        return scp_service.start()
+    except ScpStartError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/api/v1/scp/stop", response_model=ScpStatusResponse)

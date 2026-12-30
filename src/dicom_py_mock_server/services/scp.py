@@ -202,6 +202,10 @@ def _to_image_response(ds: Dataset) -> Dataset:
     return response
 
 
+class ScpStartError(RuntimeError):
+    """The DICOM listener could not be started."""
+
+
 class DicomScpService:
     """Manager for pynetdicom Application Entity (AE) DICOM SCP service."""
 
@@ -235,6 +239,7 @@ class DicomScpService:
         )
         self._incoming_audits: dict[Any, CStoreAuditor] = {}
         self._is_auto_pushing: bool = False
+        self._resume_auto_push: bool = False
         self._auto_push_thread: threading.Thread | None = None
         self._auto_push_stop_event: threading.Event = threading.Event()
         self._auto_push_queue: list[dict[str, Any]] = []
@@ -733,11 +738,12 @@ class DicomScpService:
             return 0x0110  # Processing failure
         return 0x0000  # Success
 
-    def start(self, host: str = "0.0.0.0") -> ScpStatusResponse:
+    def start(self, host: str | None = None) -> ScpStatusResponse:
         """Start the DICOM SCP server in non-blocking mode."""
         if self.is_running and self.server:
             return self.get_status()
 
+        host = host or config.scp_host
         self.ae = AE(ae_title=self.ae_title)
 
         # Supported Presentation Contexts
@@ -788,17 +794,35 @@ class DicomScpService:
                 self.server = self.ae.start_server((host, self.port), block=False, evt_handlers=handlers)
                 self.is_running = True
                 logger.info("dicom_scp_server_started", host=host, port=self.port, ae_title=self.ae_title)
+                self._resume_auto_push_if_stopped()
                 return self.get_status()
             except OSError as exc:
                 if attempt == 2:
-                    raise exc
+                    message = (
+                        f"Could not start the DICOM listener on {host}:{self.port}: {exc}. If another program "
+                        "uses the port, stop it or set GOSMART_MS_SCP_PORT."
+                    )
+                    logger.error("dicom_scp_server_start_failed", host=host, port=self.port, error=str(exc))
+                    raise ScpStartError(message) from exc
                 import time
 
                 time.sleep(0.2)
 
+    def _resume_auto_push_if_stopped(self) -> None:
+        """Restart auto-push if it was stopped together with the listener."""
+        if self._resume_auto_push:
+            self.start_auto_push(
+                target_ae_title=self.auto_push_ae,
+                interval_sec=self.auto_push_sec,
+                target_host=self.auto_push_host,
+                target_port=self.auto_push_port,
+            )
+
     def stop(self) -> ScpStatusResponse:
-        """Stop the DICOM SCP server and any active auto-push task."""
+        """Stop the DICOM SCP server and auto-push. Starting the server again resumes auto-push."""
+        resume = self._is_auto_pushing or self._resume_auto_push
         self.stop_auto_push()
+        self._resume_auto_push = resume
         if self.server:
             self.server.shutdown()
             self.server = None
@@ -1244,6 +1268,7 @@ class DicomScpService:
     def stop_auto_push(self) -> dict[str, Any]:
         """Stop background auto-push loop."""
         self._is_auto_pushing = False
+        self._resume_auto_push = False
         if hasattr(self, "_auto_push_stop_event"):
             self._auto_push_stop_event.set()
         if hasattr(self, "_auto_push_thread") and self._auto_push_thread and self._auto_push_thread.is_alive():
