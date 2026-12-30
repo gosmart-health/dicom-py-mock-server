@@ -74,8 +74,10 @@ class DicomWebService:
     ) -> None:
         self.mwl_service = mwl_service
         self.generator_service = generator_service or DicomGeneratorService()
-        self.storage_dir = Path(storage_dir or config.storage_dir)
-        self.received_dir = Path(received_dir or config.received_dir)
+        self._storage_dir = Path(storage_dir) if storage_dir else None
+        self._received_dir = Path(received_dir) if received_dir else None
+        self._cached_dirs: tuple[Path, Path] | None = None
+        self._stow_lock = threading.Lock()
         self._study_transfer_syntaxes: dict[str, str] = {}
         self._stress_study_cache: dict[str, _CachedStudy] = {}
         self._study_cache: OrderedDict[tuple[str, str, bool], _CachedStudy] = OrderedDict()
@@ -84,6 +86,31 @@ class DicomWebService:
         self._header_cache: dict[Path, tuple[tuple[int, int], Dataset]] = {}
         self._stored_lock = threading.Lock()
         self.generator_service.study_saved_listeners.append(self.clear_cache)
+
+    @property
+    def storage_dir(self) -> Path:
+        """Folder of generated and C-STORE files: as configured now, unless set explicitly."""
+        return self._storage_dir or Path(config.storage_dir)
+
+    @storage_dir.setter
+    def storage_dir(self, value: str | Path) -> None:
+        self._storage_dir = Path(value)
+
+    @property
+    def received_dir(self) -> Path:
+        """Folder of STOW-RS files: as configured now, unless set explicitly."""
+        return self._received_dir or Path(config.received_dir)
+
+    @received_dir.setter
+    def received_dir(self, value: str | Path) -> None:
+        self._received_dir = Path(value)
+
+    def _forget_other_folders(self) -> None:
+        """Drop cached studies if the storage folders have changed since they were collected."""
+        folders = (self.storage_dir, self.received_dir)
+        if self._cached_dirs not in (None, folders):
+            self.clear_cache(clear_stow=True)
+        self._cached_dirs = folders
 
     def clear_cache(self, study_uid: str | None = None, clear_stow: bool = False) -> None:
         """Clear cached transfer syntaxes and study instances."""
@@ -96,7 +123,7 @@ class DicomWebService:
             if clear_stow:
                 self._stow_datasets = {
                     k: v
-                    for k, v in self._stow_datasets.items()
+                    for k, v in list(self._stow_datasets.items())
                     if str(getattr(v, "StudyInstanceUID", "")) != str(study_uid)
                 }
         else:
@@ -597,6 +624,7 @@ class DicomWebService:
         stress: bool | None,
     ) -> list[Dataset]:
         """Return a study or one of its series from the cache, or collect it."""
+        self._forget_other_folders()
         is_stress = stress if stress is not None else getattr(config, "stress", False)
         entries = self.mwl_service.find_study_series_entries(study_uid=study_uid) if self.mwl_service else []
 
@@ -1251,6 +1279,13 @@ class DicomWebService:
         return ref_dict, None
 
     def process_stow_request(
+        self, target_study_uid: str | None, content_type: str, body: bytes
+    ) -> tuple[int, dict[str, Any]]:
+        """Store the instances of one STOW-RS request. Requests are handled one at a time."""
+        with self._stow_lock:
+            return self._process_stow_request(target_study_uid, content_type, body)
+
+    def _process_stow_request(
         self,
         target_study_uid: str | None,
         content_type: str | None,
