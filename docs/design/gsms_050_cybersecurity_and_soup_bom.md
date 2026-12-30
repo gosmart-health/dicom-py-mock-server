@@ -29,16 +29,26 @@ This document details the Software Bill of Materials (SBOM), SOUP (Software of U
 ## 3. Cybersecurity & Data Integrity Safeguards
 
 ### 3.1 Network Endpoint Security
-* REST API endpoints run on local loopback (`127.0.0.1`) by default to prevent unauthorized network exposure during development and testing.
-* DICOM SCP listener binds explicitly to configured ports (`11112`) and handles association negotiation via standard presentation context filtering.
+* **No authentication:** no interface authenticates its callers. Anyone who can reach a port can use it, so run the server only on a trusted network.
+
+| Interface | Default address | Setting |
+| :--- | :--- | :--- |
+| REST, DICOMweb, and MCP (HTTP) | `127.0.0.1` (this machine only) | `GOSMART_MS_HOST` |
+| DICOM SCP, port `11114` | `0.0.0.0` (all interfaces) | `GOSMART_MS_SCP_HOST` |
+| HL7 v2 MLLP, port `2575` | `0.0.0.0` (all interfaces) | `GOSMART_MS_HL7_HOST` |
+
+* The DICOM and HL7 listeners accept other machines by default, because their purpose is to be called by modalities and information systems under test. The Docker image also serves HTTP on all interfaces.
+* **CORS:** any browser origin may call the HTTP API by default, without credentials, so that web viewers work. Set `GOSMART_MS_CORS_ORIGINS` to restrict it. CORS does not restrict clients other than browsers.
 
 ### 3.2 Operational Security & Deployment Boundary
 * **Local Network Limitation:** `dicom-py-mock-server` is designed exclusively for deployment on local networks as a Mock SCP for headless test automation in CI/CD pipelines and stress testing.
 * **Non-Clinical Boundary:** It is strictly **not intended for clinical production use or clinical uptime evaluation**. Downstream medical device manufacturers needing clinical-grade implementations must consult [GoSmart.health](https://gosmart.health).
 
-### 3.3 Data Privacy (PHI & Synthetic Data Assurance)
-* `dicom-py-mock-server` generates **purely synthetic** DICOM datasets using template SOP instances and realistic gender-aligned names synthesized from static JSON lists.
-* No real Protected Health Information (PHI) or clinical patient data is read, ingested, or stored by the mock generation engine.
+### 3.3 Data Handling and Privacy
+* **The server stores whatever is sent to it.** Images received by C-STORE or STOW-RS are saved to disk unchanged, and orders received by HL7 or FHIR are held in the worklist. Nothing is de-identified, and nothing deletes the saved files automatically.
+* **Logs and audit files** can contain patient names and IDs, including the C-STORE audit CSV files.
+* **Generated data** is synthetic when it comes from the built-in generator. Data taken from templates, a FHIR server, or received messages is as identifiable as its source.
+* **QA tool, not a production server:** users must not make this service available on a public network. Use synthetic or de-identified test data.
 
 ### 3.4 Dependency Management & Vulnerability Tracking
 * All dependencies are locked using `uv.lock` to ensure deterministic builds.

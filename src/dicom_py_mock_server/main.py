@@ -113,6 +113,12 @@ async def lifespan(app: FastAPI):
         await hl7_server.stop()
 
 
+def cors_options(origins: str) -> dict:
+    """Return the CORS origin settings. Credentials are allowed only for origins that are named."""
+    allowed = [origin.strip().rstrip("/") for origin in origins.split(",") if origin.strip()]
+    return {"allow_origins": allowed, "allow_credentials": "*" not in allowed}
+
+
 app = FastAPI(
     title=config.app_name,
     version=config.app_version,
@@ -123,8 +129,7 @@ app = FastAPI(
 # Enable CORS for browser-based DICOM viewers and tools
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    **cors_options(config.cors_origins),
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["*"],
