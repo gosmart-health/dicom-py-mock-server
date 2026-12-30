@@ -256,6 +256,7 @@ curl -X GET "http://127.0.0.1:8000/dicomweb/studies/2.25.12345?transferSyntax=RL
 | `POST /dicomweb/studies/{studyUID}` | Store instances to a specific study | `multipart/related; type="application/dicom"` or `application/dicom` | `application/dicom+json` |
 
 - **Storage Destination**: Composes valid Part-10 `.dcm` files into `./received/{StudyInstanceUID}/{SeriesInstanceUID}/{SOPInstanceUID}.dcm`.
+- **UID Validation**: Study, Series, and SOP Instance UIDs must be valid DICOM UIDs (dot-separated digits, at most 64 characters). Instances with malformed UIDs are not stored and are reported with `FailureReason = 0x0110`.
 - **In-Memory Retention**: Stored instances are indexed in memory immediately, enabling instant discovery and retrieval via QIDO-RS, WADO-RS, and DIMSE C-FIND/C-MOVE.
 - **Duplicate Policy**: Configurable via `GOSMART_MS_STOW_DUPLICATE_HANDLING`:
   - `accept` (default): Overwrites existing instances and returns `200 OK` with `ReferencedSOPSequence`.

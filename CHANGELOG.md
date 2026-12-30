@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [!NOTE]
 > **Source-Code Release Distribution**: Releases of `dicom-py-mock-server` are distributed strictly as source-code releases. No binary compilation or wheel build pipeline is required.
 
+## [Unreleased]
+
+### Security
+- **STOW-RS UID Validation**: Instances whose Study, Series, or SOP Instance UID is not a valid DICOM UID (dot-separated digits, at most 64 characters) are now rejected with `FailureReason = 0x0110`. Previously a crafted UID could write a `.dcm` file outside the `received` directory.
+
 ## [0.4.1] - 2026-10-21
 
 ### Added

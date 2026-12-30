@@ -24,6 +24,13 @@ from dicom_py_mock_server.services.mwl_generator import MwlGeneratorService
 
 logger = structlog.get_logger(__name__)
 
+_UID_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+)*")
+
+
+def _is_safe_uid(uid: str) -> bool:
+    """Return whether uid has only dot-separated digits (max 64 chars) and is safe to use as a path component."""
+    return len(uid) <= 64 and _UID_PATTERN.fullmatch(uid) is not None
+
 
 class DicomWebService:
     """Service to handle DICOMweb QIDO-RS, WADO-RS, and WADO-URI operations."""
@@ -1185,6 +1192,20 @@ class DicomWebService:
             return None, {
                 "ReferencedSOPClassUID": sop_class_uid or "1.2.840.10008.5.1.4.1.1.2",
                 "ReferencedSOPInstanceUID": sop_instance_uid or "0",
+                "FailureReason": 0x0110,  # Processing failure
+            }
+
+        # UIDs become folder and file names below, so reject anything that could escape received_dir
+        if not all(_is_safe_uid(uid) for uid in (study_uid, series_uid, sop_instance_uid) if uid):
+            logger.warning(
+                "stow_invalid_uid_rejected",
+                study_uid=study_uid,
+                series_uid=series_uid,
+                sop_instance_uid=sop_instance_uid,
+            )
+            return None, {
+                "ReferencedSOPClassUID": sop_class_uid,
+                "ReferencedSOPInstanceUID": sop_instance_uid,
                 "FailureReason": 0x0110,  # Processing failure
             }
 
