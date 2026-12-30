@@ -14,6 +14,7 @@ from dicom_py_mock_server.models.dicom import (
     RemoveAccessionRequest,
     ScanningOrderRequest,
 )
+from dicom_py_mock_server.services.config_update import validate_changes
 from dicom_py_mock_server.services.generator import DicomGeneratorService
 from dicom_py_mock_server.services.mwl_generator import MwlGeneratorService
 from dicom_py_mock_server.services.scp import DicomScpService
@@ -522,44 +523,48 @@ class McpService:
                     args.update(nested)
 
                 updated = {}
-                model_fields = AppConfig.model_fields
-                for k, v in args.items():
-                    if k in model_fields:
-                        setattr(self.config, k, v)
-                        setattr(config, k, v)
-                        if hasattr(self.mwl_service, "config"):
-                            setattr(self.mwl_service.config, k, v)
-                        if k == "scp_ae_title" and hasattr(self.scp_service, "ae_title"):
-                            self.scp_service.ae_title = v
-                        if k == "scp_port" and hasattr(self.scp_service, "port"):
-                            self.scp_service.port = int(v)
-                        if k == "log_level":
-                            import logging
+                known = {k: v for k, v in args.items() if k in AppConfig.model_fields}
+                changes, errors = validate_changes(self.config, known)
+                if errors:
+                    logger.warning("mcp_config_update_rejected", errors=errors)
+                    text = "Nothing was changed. " + "; ".join(errors)
+                    return {"content": [{"type": "text", "text": text}], "isError": True}
+                for k, v in changes.items():
+                    setattr(self.config, k, v)
+                    setattr(config, k, v)
+                    if hasattr(self.mwl_service, "config"):
+                        setattr(self.mwl_service.config, k, v)
+                    if k == "scp_ae_title" and hasattr(self.scp_service, "ae_title"):
+                        self.scp_service.ae_title = v
+                    if k == "scp_port" and hasattr(self.scp_service, "port"):
+                        self.scp_service.port = int(v)
+                    if k == "log_level":
+                        import logging
 
-                            lvl = getattr(logging, str(v).upper(), None)
-                            if lvl is not None:
-                                logging.getLogger().setLevel(lvl)
-                        if k == "auto_push_ae" and hasattr(self.scp_service, "auto_push_ae"):
-                            self.scp_service.auto_push_ae = str(v)
-                        if k == "auto_push_host" and hasattr(self.scp_service, "auto_push_host"):
-                            self.scp_service.auto_push_host = str(v)
-                        if k == "auto_push_port" and hasattr(self.scp_service, "auto_push_port"):
-                            self.scp_service.auto_push_port = int(v)
-                        if k == "auto_push_sec" and hasattr(self.scp_service, "auto_push_sec"):
-                            self.scp_service.auto_push_sec = float(v)
-                        if k in ("auto_push_ae", "auto_push_host", "auto_push_port", "auto_push_sec") and hasattr(
-                            self, "scp_service"
-                        ):
-                            if self.config.auto_push_ae and self.config.auto_push_sec > 0:
-                                self.scp_service.start_auto_push(
-                                    target_ae_title=self.config.auto_push_ae,
-                                    interval_sec=self.config.auto_push_sec,
-                                    target_host=self.config.auto_push_host,
-                                    target_port=self.config.auto_push_port,
-                                )
-                            else:
-                                self.scp_service.stop_auto_push()
-                        updated[k] = v
+                        lvl = getattr(logging, str(v).upper(), None)
+                        if lvl is not None:
+                            logging.getLogger().setLevel(lvl)
+                    if k == "auto_push_ae" and hasattr(self.scp_service, "auto_push_ae"):
+                        self.scp_service.auto_push_ae = str(v)
+                    if k == "auto_push_host" and hasattr(self.scp_service, "auto_push_host"):
+                        self.scp_service.auto_push_host = str(v)
+                    if k == "auto_push_port" and hasattr(self.scp_service, "auto_push_port"):
+                        self.scp_service.auto_push_port = int(v)
+                    if k == "auto_push_sec" and hasattr(self.scp_service, "auto_push_sec"):
+                        self.scp_service.auto_push_sec = float(v)
+                    if k in ("auto_push_ae", "auto_push_host", "auto_push_port", "auto_push_sec") and hasattr(
+                        self, "scp_service"
+                    ):
+                        if self.config.auto_push_ae and self.config.auto_push_sec > 0:
+                            self.scp_service.start_auto_push(
+                                target_ae_title=self.config.auto_push_ae,
+                                interval_sec=self.config.auto_push_sec,
+                                target_host=self.config.auto_push_host,
+                                target_port=self.config.auto_push_port,
+                            )
+                        else:
+                            self.scp_service.stop_auto_push()
+                    updated[k] = v
 
                 if not updated:
                     return {
@@ -575,7 +580,9 @@ class McpService:
             elif name == "generate_mock_dicom":
                 request_model = MockDicomRequest.model_validate(arguments or {})
                 target_dir = (arguments or {}).get("storage_dir") or self.config.storage_dir
-                resp = self.generator_service.generate_and_save(request_model, target_dir=target_dir)
+                resp = await asyncio.to_thread(
+                    self.generator_service.generate_and_save, request_model, target_dir=target_dir
+                )
                 result = resp.model_dump()
             elif name == "generate_raw_dicom_image":
                 raw_req = RawImageGeneratorRequest.model_validate(arguments or {})
@@ -591,7 +598,9 @@ class McpService:
                     stress=raw_req.stress,
                     include_slice_overlay=raw_req.include_slice_overlay,
                 )
-                resp = self.generator_service.generate_and_save(mock_req, target_dir=target_dir)
+                resp = await asyncio.to_thread(
+                    self.generator_service.generate_and_save, mock_req, target_dir=target_dir
+                )
                 result = resp.model_dump()
             elif name == "get_scp_status":
                 result = self.scp_service.get_status().model_dump()
@@ -685,7 +694,8 @@ class McpService:
                 target_host = (arguments or {}).get("target_host") or (arguments or {}).get("targetHost") or "127.0.0.1"
                 target_port = int((arguments or {}).get("target_port") or (arguments or {}).get("targetPort") or 11113)
 
-                result = self.scp_service.push_study_to_destination(
+                result = await asyncio.to_thread(
+                    self.scp_service.push_study_to_destination,
                     target_ae_title=target_ae_title,
                     target_host=target_host,
                     target_port=target_port,
@@ -756,19 +766,37 @@ class McpService:
                 "isError": True,
             }
 
-    async def handle_jsonrpc_request(self, session_id: str, body: dict[str, Any]) -> dict[str, Any] | None:
-        """Process incoming MCP JSON-RPC 2.0 payload and return response or queue it."""
-        jsonrpc = body.get("jsonrpc")
-        if jsonrpc != "2.0":
-            return {
-                "jsonrpc": "2.0",
-                "id": body.get("id"),
-                "error": {"code": -32600, "message": "Invalid Request: jsonrpc must be '2.0'"},
-            }
+    async def handle_jsonrpc_request(self, session_id: str, body: Any) -> dict[str, Any] | None:
+        """Process incoming MCP JSON-RPC 2.0 payload and return response or queue it.
+
+        Returns None for notifications and responses, which get no reply.
+        """
+
+        def error(code: int, message: str, request_id: Any = None) -> dict[str, Any]:
+            return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+        if isinstance(body, list):
+            return error(-32600, "Invalid Request: batches are not supported")
+        if not isinstance(body, dict):
+            return error(-32600, "Invalid Request: expected a JSON object")
+        if body.get("jsonrpc") != "2.0":
+            return error(-32600, "Invalid Request: jsonrpc must be '2.0'", body.get("id"))
 
         req_id = body.get("id")
         method = body.get("method")
-        params = body.get("params", {})
+        if method is None and ("result" in body or "error" in body):
+            return None
+        if not isinstance(method, str):
+            return error(-32600, "Invalid Request: method must be a string", req_id)
+        if "id" not in body or method.startswith("notifications/"):
+            return None
+
+        params = body.get("params")
+        params = {} if params is None else params
+        if not isinstance(params, dict):
+            return error(-32602, "Invalid params: expected an object", req_id)
+        if method == "tools/call" and not isinstance(params.get("arguments") or {}, dict):
+            return error(-32602, "Invalid params: arguments must be an object", req_id)
 
         if method == "initialize":
             return {
@@ -783,9 +811,6 @@ class McpService:
                     },
                 },
             }
-        elif method == "notifications/initialized":
-            # Client notification, no JSON-RPC response required
-            return None
         elif method == "ping":
             return {"jsonrpc": "2.0", "id": req_id, "result": {}}
         elif method == "tools/list":
@@ -796,7 +821,7 @@ class McpService:
             }
         elif method == "tools/call":
             tool_name = params.get("name", "")
-            tool_args = params.get("arguments", {})
+            tool_args = params.get("arguments") or {}
             call_result = await self.execute_tool(tool_name, tool_args)
             return {
                 "jsonrpc": "2.0",

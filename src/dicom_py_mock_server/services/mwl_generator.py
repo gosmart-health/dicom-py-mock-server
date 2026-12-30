@@ -303,6 +303,8 @@ class MwlGeneratorService:
                 if file_path.suffix.lower() == ".json":
                     try:
                         data = json.loads(file_path.read_text(encoding="utf-8"))
+                        if not isinstance(data, dict):
+                            raise ValueError("expected a JSON object")
                         modality = str(data.get("modality") or file_path.stem).strip().upper()
                         self.template_modalities[modality] = {
                             "modality": modality,
@@ -310,14 +312,14 @@ class MwlGeneratorService:
                             "format": "json",
                             "data": data,
                         }
-                    except [ValueError] as _:
-                        pass
+                    except (OSError, ValueError) as exc:
+                        logger.warning("skipping_bad_template_file", path=str(file_path), error=str(exc))
                     continue
 
                 # Attempt to read as DICOM
                 try:
                     ds = pydicom.dcmread(file_path, force=True)
-                except [ValueError] as exc:
+                except Exception as exc:
                     logger.debug("skipping_non_dicom_file", path=str(file_path), error=str(exc))
                     continue
 

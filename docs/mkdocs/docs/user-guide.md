@@ -64,7 +64,7 @@ The MCP SSE server transport provides two endpoints:
 | :--- | :--- |
 | `health_check` | Check service health status and application metadata. |
 | `get_config` | Inspect current server configuration settings and retrieve specific config parameters. |
-| `update_config` | Dynamically update server configuration settings (e.g. log levels, retention windows, auto-push destinations) at runtime. |
+| `update_config` | Dynamically update server configuration settings (e.g. log levels, retention windows, auto-push destinations) at runtime. Invalid values are reported and nothing is changed. Changed storage folders apply to all services. |
 | `generate_mock_dicom` | Generate synthetic DICOM P10 objects with custom metadata and save to disk. |
 | `get_scp_status` | Get DICOM SCP (C-FIND, C-MOVE, C-GET, MWL) listener status. |
 | `start_scp` | Start the DICOM SCP listener service. |

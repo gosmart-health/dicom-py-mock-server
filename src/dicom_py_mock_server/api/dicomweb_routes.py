@@ -5,6 +5,7 @@ from urllib.parse import quote
 
 import structlog
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from dicom_py_mock_server.api.routes import generator_service, mwl_service, scp_service
@@ -20,8 +21,6 @@ dicomweb_router = APIRouter()
 dicomweb_service = DicomWebService(
     mwl_service=mwl_service,
     generator_service=generator_service,
-    storage_dir=config.storage_dir,
-    received_dir=config.received_dir,
 )
 scp_service.dicomweb_service = dicomweb_service
 
@@ -615,7 +614,8 @@ async def stow_store_instances(request: Request) -> JSONResponse:
     """STOW-RS: Store DICOM instances across studies."""
     content_type = request.headers.get("content-type", "")
     body = await request.body()
-    status_code, response_dict = dicomweb_service.process_stow_request(
+    status_code, response_dict = await run_in_threadpool(
+        dicomweb_service.process_stow_request,
         target_study_uid=None,
         content_type=content_type,
         body=body,
@@ -630,7 +630,8 @@ async def stow_store_study_instances(study_instance_uid: str, request: Request) 
     """STOW-RS: Store DICOM instances to a specific study."""
     content_type = request.headers.get("content-type", "")
     body = await request.body()
-    status_code, response_dict = dicomweb_service.process_stow_request(
+    status_code, response_dict = await run_in_threadpool(
+        dicomweb_service.process_stow_request,
         target_study_uid=study_instance_uid,
         content_type=content_type,
         body=body,
