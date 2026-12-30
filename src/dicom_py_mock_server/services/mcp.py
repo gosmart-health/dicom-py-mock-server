@@ -132,6 +132,10 @@ class McpService:
                         "id_prefix": {"type": "string", "description": "Prefix for patient ID and accession"},
                         "scp_ae_title": {"type": "string", "description": "Application Entity Title for SCP"},
                         "scp_port": {"type": "integer", "description": "DICOM SCP port"},
+                        "generate_unknown_studies": {
+                            "type": "boolean",
+                            "description": "Generate a mock study when a move or retrieve request matches nothing",
+                        },
                         "move_destinations": {"type": "object", "description": "Mapping of destination AE titles"},
                         "auto_push_ae": {
                             "type": "string",

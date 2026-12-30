@@ -150,6 +150,7 @@ All configuration settings can be defined in a `.env` file in the root workspace
 | `GOSMART_MS_MAX_SLICES` | `MAX_SLICES` | `24` | Maximum slice count for synthetic series volume generation (used when `SYNTHETIC_MODE=true`). |
 | `GOSMART_MS_TRANSFER_SYNTAX` | `TRANSFER_SYNTAX` | `JPEG2000_LOSSLESS` | Default DICOM Transfer Syntax (`RAW`, `JPEG`, `JPEG2000`, `JPEG2000_LOSSLESS`, `RLE`). |
 | `GOSMART_MS_STRESS` | `STRESS` | `false` | Enable high-throughput stress mode (single compressed frame computation, demographics burned in, slice number overlay omitted, negotiated transfer syntax reuse). |
+| `GOSMART_MS_GENERATE_UNKNOWN_STUDIES` | `GENERATE_UNKNOWN_STUDIES` | `true` | Generate a mock study when C-MOVE, C-GET, `/api/v1/move`, or the MCP `move_study` tool requests a study that does not exist. Set to `false` to return no matches instead. |
 | `GOSMART_MS_MOVE_DESTINATIONS` | `MOVE_DESTINATIONS` | `{}` | JSON string mapping C-MOVE destination AE Titles to target host/port objects. |
 | `GOSMART_MS_AUTO_PUSH_AE` | `AUTO_PUSH_AE` | `""` | Destination Application Entity (AE) title to push to (default empty string, disabled). |
 | `GOSMART_MS_AUTO_PUSH_HOST` | `AUTO_PUSH_HOST` | `127.0.0.1` | Destination host / IP address for auto-push C-STORE delivery. |

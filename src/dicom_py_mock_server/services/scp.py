@@ -29,6 +29,7 @@ from pynetdicom.sop_class import (
 
 from dicom_py_mock_server.config import config
 from dicom_py_mock_server.models.dicom import ScpStatusResponse
+from dicom_py_mock_server.services.dicomweb import CSTORE_FILE_PREFIX
 from dicom_py_mock_server.services.generator import (
     DicomGeneratorService,
     resolve_transfer_syntax,
@@ -174,6 +175,30 @@ def _matches_uid_value(candidate: str, filter_val: str) -> bool:
     if not parts:
         return True
     return str(candidate).strip() in parts
+
+
+def _to_image_response(ds: Dataset) -> Dataset:
+    """Build an IMAGE level C-FIND response from a stored instance, without its pixel data."""
+    response = Dataset()
+    response.QueryRetrieveLevel = "IMAGE"
+    for keyword in (
+        "SpecificCharacterSet",
+        "PatientName",
+        "PatientID",
+        "StudyInstanceUID",
+        "SeriesInstanceUID",
+        "SOPInstanceUID",
+        "SOPClassUID",
+        "InstanceNumber",
+        "Modality",
+        "SeriesNumber",
+        "Rows",
+        "Columns",
+        "NumberOfFrames",
+    ):
+        if keyword in ds:
+            setattr(response, keyword, getattr(ds, keyword))
+    return response
 
 
 class DicomScpService:
@@ -345,32 +370,25 @@ class DicomScpService:
                         cfind_ds = self.mwl_service.to_study_cfind_dataset(entry, related_series_entries=study_entries)
                         yield (0xFF00, cfind_ds)
 
-            # Query STOW-RS received instances
-            if self.dicomweb_service and hasattr(self.dicomweb_service, "_stow_datasets"):
-                for ds in self.dicomweb_service._stow_datasets.values():
-                    if study_uid and not self.mwl_service._matches_filter(
-                        getattr(ds, "StudyInstanceUID", ""), study_uid
+            # Stored instances: files on disk and STOW-RS data
+            if self.dicomweb_service:
+                filters = {
+                    "StudyInstanceUID": study_uid,
+                    "SeriesInstanceUID": series_uid,
+                    "PatientID": patient_id,
+                    "PatientName": patient_name,
+                    "AccessionNumber": accession,
+                    "Modality": modality,
+                    "StudyDescription": study_description,
+                    "SeriesDescription": series_description,
+                    "SeriesNumber": series_number,
+                }
+                for ds in self.dicomweb_service.find_stored_headers():
+                    if not all(
+                        self.mwl_service._matches_filter(getattr(ds, tag, ""), value) for tag, value in filters.items()
                     ):
                         continue
-                    if series_uid and not self.mwl_service._matches_filter(
-                        getattr(ds, "SeriesInstanceUID", ""), series_uid
-                    ):
-                        continue
-                    if patient_id and not self.mwl_service._matches_filter(getattr(ds, "PatientID", ""), patient_id):
-                        continue
-                    if patient_name and not self.mwl_service._matches_filter(
-                        getattr(ds, "PatientName", ""), patient_name
-                    ):
-                        continue
-                    if accession and not self.mwl_service._matches_filter(
-                        getattr(ds, "AccessionNumber", ""), accession
-                    ):
-                        continue
-                    if study_date and not self.mwl_service._matches_date_filter(
-                        getattr(ds, "StudyDate", ""), study_date
-                    ):
-                        continue
-                    if modality and not self.mwl_service._matches_filter(getattr(ds, "Modality", ""), modality):
+                    if not self.mwl_service._matches_date_filter(getattr(ds, "StudyDate", ""), study_date):
                         continue
 
                     if qr_level == "PATIENT":
@@ -404,7 +422,7 @@ class DicomScpService:
                             continue
                         if sop_uid and sop_uid not in seen_uids:
                             seen_uids.add(sop_uid)
-                            yield (0xFF00, ds)
+                            yield (0xFF00, _to_image_response(ds))
                     else:
                         st_uid = str(getattr(ds, "StudyInstanceUID", ""))
                         if st_uid and st_uid not in seen_uids:
@@ -428,53 +446,57 @@ class DicomScpService:
         patient_id: str | None = None,
         accession: str | None = None,
     ) -> list[Dataset]:
-        """Resolve datasets matching C-MOVE or C-GET query parameters."""
-        stow_matched: list[Dataset] = []
-        if self.dicomweb_service and hasattr(self.dicomweb_service, "_stow_datasets"):
-            for ds in self.dicomweb_service._stow_datasets.values():
-                if study_uid and not _matches_uid_value(str(getattr(ds, "StudyInstanceUID", "")), study_uid):
-                    continue
-                if series_uid and not _matches_uid_value(str(getattr(ds, "SeriesInstanceUID", "")), series_uid):
-                    continue
-                if sop_uid and not _matches_uid_value(str(getattr(ds, "SOPInstanceUID", "")), sop_uid):
-                    continue
-                if patient_id and str(getattr(ds, "PatientID", "")) != str(patient_id):
-                    continue
-                if accession and str(getattr(ds, "AccessionNumber", "")) != str(accession):
-                    continue
-                stow_matched.append(ds)
+        """Resolve datasets matching the query parameters of a C-MOVE, C-GET or move request.
 
-        if stow_matched:
-            return stow_matched
+        Worklist studies and stored studies are both returned. A mock study is generated only when the
+        patient, study or accession is entirely unknown, and only if generate_unknown_studies is enabled.
+        """
 
-        matched_entries: list[dict[str, Any]] = []
-        if self.mwl_service:
-            matched_entries = self.mwl_service.find_study_series_entries(
-                study_uid=study_uid, series_uid=series_uid, patient_id=patient_id, accession=accession
+        def is_requested_study(ds: Dataset) -> bool:
+            return (
+                _matches_uid_value(str(getattr(ds, "StudyInstanceUID", "")), study_uid or "")
+                and (not patient_id or str(getattr(ds, "PatientID", "")) == str(patient_id))
+                and (not accession or str(getattr(ds, "AccessionNumber", "")) == str(accession))
             )
-            if not matched_entries and (study_uid or patient_id or accession):
-                # Dynamically synthesize a mock study matching the requested query parameters
+
+        def is_requested(ds: Dataset) -> bool:
+            return (
+                is_requested_study(ds)
+                and _matches_uid_value(str(getattr(ds, "SeriesInstanceUID", "")), series_uid or "")
+                and _matches_uid_value(str(getattr(ds, "SOPInstanceUID", "")), sop_uid or "")
+            )
+
+        stored: list[Dataset] = []
+        if self.dicomweb_service and (study_uid or series_uid or sop_uid or patient_id or accession):
+            stored = self.dicomweb_service.load_stored_datasets(is_requested)
+
+        entries: list[dict[str, Any]] = []
+        if self.mwl_service:
+            query = {"study_uid": study_uid, "patient_id": patient_id, "accession": accession}
+            entries = self.mwl_service.find_study_series_entries(series_uid=series_uid, **query)
+            is_unknown = (
+                not stored
+                and not entries
+                and any(query.values())
+                and not self.mwl_service.find_study_series_entries(**query)
+                and not (self.dicomweb_service and self.dicomweb_service.find_stored_headers(is_requested_study))
+            )
+            if is_unknown and config.generate_unknown_studies:
                 new_entry = self.mwl_service.add_entry(
-                    custom={
-                        "studyUid": study_uid,
-                        "patientId": patient_id,
-                        "accession": accession,
-                    }
+                    custom={"studyUid": study_uid, "patientId": patient_id, "accession": accession}
                 )
-                matched_entries = [new_entry] if new_entry else []
+                entries = [new_entry] if new_entry else []
 
-        if not matched_entries:
-            return []
-
-        all_datasets: list[Dataset] = []
-        for entry in matched_entries:
-            datasets = DicomGeneratorService.create_instances_from_mwl(entry)
-            for ds in datasets:
-                if sop_uid and not _matches_uid_value(str(getattr(ds, "SOPInstanceUID", "")), sop_uid):
-                    continue
-                all_datasets.append(ds)
-
-        return all_datasets
+        # An instance can be both on disk and in the worklist (e.g. Synthea files). The worklist version has
+        # the template pixels that WADO returns, so it wins over a generated file, but not over received data.
+        received = self.dicomweb_service.received_sop_uids() if self.dicomweb_service and stored else set()
+        datasets: dict[str, Dataset] = {str(ds.SOPInstanceUID): ds for ds in stored}
+        for entry in entries:
+            for ds in DicomGeneratorService.create_instances_from_mwl(entry):
+                sop_instance_uid = str(getattr(ds, "SOPInstanceUID", ""))
+                if sop_instance_uid not in received and _matches_uid_value(sop_instance_uid, sop_uid or ""):
+                    datasets[sop_instance_uid] = ds
+        return list(datasets.values())
 
     def _handle_get(self, event: evt.Event):
         """Handle C-GET request and return DICOM image instances over the same association."""
@@ -667,7 +689,7 @@ class DicomScpService:
                 or getattr(event.file_meta, "MediaStorageSOPInstanceUID", None)
                 or generate_dicom_uid()
             )
-            file_path = out_dir / f"stored_{sop_uid}.dcm"
+            file_path = out_dir / f"{CSTORE_FILE_PREFIX}{sop_uid}.dcm"
             ds.save_as(file_path, enforce_file_format=True)
             if self.dicomweb_service:
                 self.dicomweb_service.clear_cache(str(getattr(ds, "StudyInstanceUID", "")) or None)
@@ -910,69 +932,29 @@ class DicomScpService:
             target_host = dest_info.get("host", target_host)
             target_port = int(dest_info.get("port", target_port))
 
-        stow_matched: list[Dataset] = []
-        if self.dicomweb_service and hasattr(self.dicomweb_service, "_stow_datasets"):
-            for ds in self.dicomweb_service._stow_datasets.values():
-                if study_uid and str(getattr(ds, "StudyInstanceUID", "")) != str(study_uid):
-                    continue
-                if patient_id and str(getattr(ds, "PatientID", "")) != str(patient_id):
-                    continue
-                if accession and str(getattr(ds, "AccessionNumber", "")) != str(accession):
-                    continue
-                stow_matched.append(ds)
-
-        if stow_matched:
-            all_datasets = stow_matched
-            preferred_syntax = None
-            matched_entries = []
-        else:
-            matched_entries = []
-            if self.mwl_service:
-                matched_entries = self.mwl_service.find_study_series_entries(
-                    study_uid=study_uid, patient_id=patient_id, accession=accession
-                )
-                if not matched_entries and (study_uid or patient_id or accession):
-                    # Dynamically synthesize on demand
-                    new_entry = self.mwl_service.add_entry(
-                        custom={
-                            "studyUid": study_uid,
-                            "patientId": patient_id,
-                            "accession": accession,
-                        }
-                    )
-                    matched_entries = [new_entry] if new_entry else []
-
-            if not matched_entries:
-                return {
-                    "success": False,
-                    "message": "No studies found matching query criteria to move",
-                    "instances_sent": 0,
-                    "target_ae_title": target_ae_title,
-                    "target_host": target_host,
-                    "target_port": target_port,
-                }
-
-            all_datasets = []
-            for entry in matched_entries:
-                datasets = DicomGeneratorService.create_instances_from_mwl(entry)
-                all_datasets.extend(datasets)
-            preferred_syntax = matched_entries[0].get("transfer_syntax")
+        all_datasets = self._resolve_retrieve_datasets(study_uid=study_uid, patient_id=patient_id, accession=accession)
+        if not all_datasets:
+            return {
+                "success": False,
+                "message": "No studies found matching query criteria to move",
+                "instances_sent": 0,
+                "target_ae_title": target_ae_title,
+                "target_host": target_host,
+                "target_port": target_port,
+            }
 
         res = self.push_datasets_to_destination(
             datasets=all_datasets,
             target_ae_title=target_ae_title,
             target_host=target_host,
             target_port=target_port,
-            preferred_syntax=preferred_syntax,
         )
 
-        if matched_entries:
-            first_entry = matched_entries[0]
-            res["patient_id"] = first_entry.get("patient_id")
-            res["patient_name"] = first_entry.get("patient_name")
-            res["accession"] = first_entry.get("accession")
-            res["study_instance_uid"] = first_entry.get("study_uid")
-
+        first_ds = all_datasets[0]
+        res["patient_id"] = str(getattr(first_ds, "PatientID", ""))
+        res["patient_name"] = str(getattr(first_ds, "PatientName", ""))
+        res["accession"] = str(getattr(first_ds, "AccessionNumber", ""))
+        res["study_instance_uid"] = str(getattr(first_ds, "StudyInstanceUID", ""))
         return res
 
     move_study = push_study_to_destination

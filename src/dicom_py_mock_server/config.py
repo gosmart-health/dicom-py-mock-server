@@ -139,6 +139,14 @@ class AppConfig(BaseSettings):
         validation_alias=AliasChoices("GOSMART_MS_MOVE_DESTINATIONS", "MOVE_DESTINATIONS"),
         description="Mapping of Move Destination AE Titles to target host and port dicts",
     )
+    generate_unknown_studies: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("GOSMART_MS_GENERATE_UNKNOWN_STUDIES", "GENERATE_UNKNOWN_STUDIES"),
+        description=(
+            "Generate a mock study when C-MOVE, C-GET, or a REST/MCP move requests a study that does not exist. "
+            "When disabled, such requests match nothing"
+        ),
+    )
     auto_push_ae: str = Field(
         default="",
         validation_alias=AliasChoices("GOSMART_MS_AUTO_PUSH_AE", "AUTO_PUSH_AE"),
