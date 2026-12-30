@@ -41,7 +41,8 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Run Package Security Vulnerability Audit
-        run: uv run pip-audit
+        # Temporary: Pillow has no fixed release for this CVE yet, and we do not use ImageMath. Remove with #48.
+        run: uv run pip-audit --ignore-vuln CVE-2026-137940
 
       - name: Generate and Validate CycloneDX SBOM
         run: uv run cyclonedx-py environment --pyproject pyproject.toml .venv -o sbom.json --validate
