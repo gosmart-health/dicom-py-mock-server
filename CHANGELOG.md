@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [!NOTE]
 > **Source-Code Release Distribution**: Releases of `dicom-py-mock-server` are distributed strictly as source-code releases. No binary compilation or wheel build pipeline is required.
 
+## [0.6.0] - 2026-12-30
+
+This release completes the fixes from the API code review. Several requests that used to be answered with a substitute or silently accepted are now refused. Read **Changed** before upgrading.
+
+### Added
+- **`GOSMART_MS_SCP_HOST` (#71)**: Address of the DICOM listener. The default, `0.0.0.0`, is unchanged behavior.
+- **`GOSMART_MS_CORS_ORIGINS` (#71)**: Browser origins allowed to call the HTTP API. The default is `*`.
+
+### Changed
+- **Modality Rules (#68)**: REST, HL7, FHIR, and MCP share one set of rules. An order whose modality has no template, or cannot be determined, is refused. No other modality's images are substituted, and HL7 and FHIR no longer default to CT. `PET` means `PT`, and `XR` means `DX` or `CR`.
+- **Repeated Orders (#67)**: An order with the accession number of an active entry updates it instead of adding another.
+- **FHIR Order Status (#67)**: Only `active` orders are scheduled. `on-hold` and `completed` remove the order from the worklist.
+- **DICOMweb Errors (#66)**: Unsupported transfer syntaxes and image formats return 406, missing frames 404, and undecodable pixels 500. `/rendered` follows the `Accept` header. QIDO-RS applies filters it used to ignore, and names unsupported ones in a `Warning` header.
+- **MCP Input (#69)**: `update_config` refuses invalid values. Malformed messages and JSON-RPC batches get an error.
+- **CORS Credentials (#71)**: Credentials are allowed only for origins that are named.
+- **Synthea (#68)**: Every modality that has a template is loaded, including MR.
+- **SOP Classes (#70)**: Generated files have the SOP class of their modality instead of CT.
+- **MCP SSE Path (#70)**: `MCP_SSE_PATH` now takes effect, and `FHIR_ENABLED=false` returns 403.
+- **Documentation**: The site is configured by `docs/zensical/zensical.toml`, replacing `docs/mkdocs/mkdocs.yml`. The security document now states that the server stores whatever it receives and must not be made available on a public network.
+
+### Fixed
+- **Auto-Push (#71)**: Resumes when the DICOM listener is started again. A port in use is explained.
+- **Raw Generation (#70)**: `image_number`, `stress`, and `include_slice_overlay` are used.
+- **Robustness (#67, #69)**: A non-Latin HL7 control ID no longer causes a 500, a bad template file no longer stops startup, and storing and moving images no longer block other requests.
+- **Traceability (#72)**: The design documents cite tests that exist, and CI checks it.
+
 ## [0.5.0] - 2026-12-30
 
 This release fixes how images are stored, converted, and retrieved, and rejects orders that were previously accepted by mistake. Read **Changed** before upgrading.

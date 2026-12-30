@@ -2,7 +2,7 @@
 
 **Document Title:** DICOM Conformance Statement for GoSmart.Health DICOM Mock Server  
 **Software Name:** `dicom-py-mock-server`  
-**Software Release:** Version 0.5.0  
+**Software Release:** Version 0.6.0  
 **Document Release Date:** 2026-12-30  
 **Standard Compliance:** NEMA PS 3.1 – PS 3.22 (DICOM Standard 2024c / 2025)  
 **Document Identifier:** DCS-GSMS-031  
@@ -147,6 +147,7 @@ The server supports negotiation and automatic on-the-fly transcoding across the 
 
 | Document Version | Date | Software Version | Author | Description |
 | :--- | :--- | :--- | :--- | :--- |
+| **1.7.0** | 2026-12-30 | v0.6.0 | GoSmart.Health Engineering Team | DICOMweb refuses requests it cannot fulfil and QIDO-RS matching is complete. Orders follow one set of modality rules, and repeated orders update the worklist. Generated images carry the SOP class of their modality. |
 | **1.6.0** | 2026-12-30 | v0.5.0 | GoSmart.Health Engineering Team | C-FIND, C-MOVE, and C-GET now return stored studies; mock generation for unknown studies is configurable (`GOSMART_MS_GENERATE_UNKNOWN_STUDIES`). C-STORE returns `0x0110` when an image cannot be saved. Restricted accepted HL7 and FHIR orders. Added C-STORE audit files. |
 | **1.5.1** | 2026-12-30 | v0.4.2 | GoSmart.Health Engineering Team | STOW-RS now rejects instances with malformed Study, Series, or SOP Instance UIDs (`FailureReason = 0x0110`). |
 | **1.5.0** | 2026-10-28 | v0.4.0 | GoSmart.Health Engineering Team | Added DIMSE Query/Retrieve C-GET Service Class Provider (SCP) support for Patient Root and Study Root models, reverse C-STORE SCU role negotiation, and transfer syntax adaptation. Added FHIR patient identifier system configuration (`GOSMART_MS_FHIR_PATIENT_ID_SYSTEM`) and raw demographics preservation. |

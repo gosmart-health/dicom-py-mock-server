@@ -16,7 +16,7 @@ class AppConfig(BaseSettings):
     )
 
     app_name: str = "DICOM Mock Server"
-    app_version: str = "0.5.0"
+    app_version: str = "0.6.0"
     host: str = Field(
         default="127.0.0.1",
         validation_alias=AliasChoices("GOSMART_MS_HOST", "HOST"),
