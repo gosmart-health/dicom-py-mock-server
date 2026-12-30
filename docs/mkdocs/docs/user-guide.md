@@ -187,12 +187,19 @@ This ensures consistent, reproducible UIDs across test runs without leaking raw 
 
 ## C-STORE Association CSV Audit Logging
 
-When a DICOM C-STORE transfer ends per association (C-MOVE push, SCU direct move/push, or incoming Storage SCP association), an audit CSV file is automatically written to local storage (`GORMART_MS_CSV_PATH`, default `./csv`).
+When a DICOM C-STORE transfer ends per association (C-MOVE, C-GET, direct move or auto-push, or incoming Storage SCP association), an audit CSV file is automatically written to local storage (`GORMART_MS_CSV_PATH`, default `./csv`).
 
 - **File Naming**: `<yyyymmddhhmmss>_<AE_Title>.csv` in UTC timestamps at the start of the C-STORE association.
+  A second association in the same second gets a numbered suffix (`_2`, `_3`). Characters that are unsafe in file names are replaced with `_`.
+- **Destination AE**: The receiving AE. For incoming associations, this is the mock server itself.
+- **Disabling**: Set the path to an empty value. When auto-push cannot reach its target, every retry writes a `No Connection` file.
 - **Columns**: `Date,Time,Destination AE,Status,Patient Name,Patient ID,Accession Number,Study UID,Series UID,Instance UID,Transfer Rate kb/s`
 - **Date and Time**: UTC timestamps (`YYYYMMDD` date and `HHMMSS` time).
-- **Status Values**: `Accepted`, `Rejected`, `No Connection`, `Dropped`.
+- **Status Values**:
+  - `Accepted`: the receiver stored the instance (success or warning status).
+  - `Rejected`: the receiver returned a failure status, or refused the association.
+  - `No Connection`: the receiver could not be reached.
+  - `Dropped`: the association was opened, but it ended before the instance was sent or answered.
 - **Transfer Rate**: Calculated in `kb/s` (kilobits per second) for each transferred instance.
 
 ---

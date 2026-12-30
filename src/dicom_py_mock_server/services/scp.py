@@ -29,6 +29,7 @@ from pynetdicom.sop_class import (
 
 from dicom_py_mock_server.config import config
 from dicom_py_mock_server.models.dicom import ScpStatusResponse
+from dicom_py_mock_server.services.csv_audit import CStoreAuditor
 from dicom_py_mock_server.services.dicomweb import CSTORE_FILE_PREFIX
 from dicom_py_mock_server.services.generator import (
     DicomGeneratorService,
@@ -232,6 +233,7 @@ class DicomScpService:
         self.auto_push_sec: float = float(
             getattr(active_cfg, "auto_push_sec", 0.0) or getattr(config, "auto_push_sec", 0.0) or 0.0
         )
+        self._incoming_audits: dict[Any, CStoreAuditor] = {}
         self._is_auto_pushing: bool = False
         self._auto_push_thread: threading.Thread | None = None
         self._auto_push_stop_event: threading.Event = threading.Event()
@@ -548,41 +550,51 @@ class DicomScpService:
                 if str(cx.abstract_syntax) in dataset_sops and not getattr(cx, "as_scu", False):
                     cx._as_scu = True
 
-        # 2nd+ yields: (status, dataset) pairs sent over the existing association
-        for idx, ds in enumerate(all_datasets, 1):
-            if event.is_cancelled:
-                logger.warning("dicom_c_get_cancelled")
-                yield (0xFE00, None)
-                return
+        audit = CStoreAuditor(requestor_ae, all_datasets, connected=True)
+        if event.assoc:
+            for audit_event, handler in audit.handlers:
+                event.assoc.bind(audit_event, handler)
+        try:
+            # 2nd+ yields: (status, dataset) pairs sent over the existing association
+            for idx, ds in enumerate(all_datasets, 1):
+                if event.is_cancelled:
+                    logger.warning("dicom_c_get_cancelled")
+                    yield (0xFE00, None)
+                    return
 
-            if accepted_contexts:
-                ds = adapt_dataset_for_accepted_context(ds, accepted_contexts)
+                if accepted_contexts:
+                    ds = adapt_dataset_for_accepted_context(ds, accepted_contexts)
 
-            patient_name = str(getattr(ds, "PatientName", ""))
-            patient_id_val = str(getattr(ds, "PatientID", ""))
-            study_inst_uid = str(getattr(ds, "StudyInstanceUID", ""))
-            series_inst_uid = str(getattr(ds, "SeriesInstanceUID", ""))
-            sop_inst_uid = str(getattr(ds, "SOPInstanceUID", ""))
-            instance_num = int(getattr(ds, "InstanceNumber", idx))
+                patient_name = str(getattr(ds, "PatientName", ""))
+                patient_id_val = str(getattr(ds, "PatientID", ""))
+                study_inst_uid = str(getattr(ds, "StudyInstanceUID", ""))
+                series_inst_uid = str(getattr(ds, "SeriesInstanceUID", ""))
+                sop_inst_uid = str(getattr(ds, "SOPInstanceUID", ""))
+                instance_num = int(getattr(ds, "InstanceNumber", idx))
 
-            ts_uid = getattr(getattr(ds, "file_meta", None), "TransferSyntaxUID", None)
-            ts_name = getattr(ts_uid, "name", str(ts_uid)) if ts_uid else "Unknown"
+                ts_uid = getattr(getattr(ds, "file_meta", None), "TransferSyntaxUID", None)
+                ts_name = getattr(ts_uid, "name", str(ts_uid)) if ts_uid else "Unknown"
 
-            logger.info(
-                "dicom_c_get_instance_sent",
-                patient_name=patient_name,
-                patient_id=patient_id_val,
-                study_instance_uid=study_inst_uid,
-                series_instance_uid=series_inst_uid,
-                sop_instance_uid=sop_inst_uid,
-                instance_number=f"{instance_num}/{total_instances}",
-                transfer_syntax=ts_name,
-                transfer_syntax_uid=str(ts_uid) if ts_uid else None,
-                requestor_ae=requestor_ae,
-                requestor_address=requestor_address,
-            )
+                logger.info(
+                    "dicom_c_get_instance_sent",
+                    patient_name=patient_name,
+                    patient_id=patient_id_val,
+                    study_instance_uid=study_inst_uid,
+                    series_instance_uid=series_inst_uid,
+                    sop_instance_uid=sop_inst_uid,
+                    instance_number=f"{instance_num}/{total_instances}",
+                    transfer_syntax=ts_name,
+                    transfer_syntax_uid=str(ts_uid) if ts_uid else None,
+                    requestor_ae=requestor_ae,
+                    requestor_address=requestor_address,
+                )
 
-            yield (0xFF00, ds)
+                yield (0xFF00, ds)
+        finally:
+            if event.assoc:
+                for audit_event, handler in audit.handlers:
+                    event.assoc.unbind(audit_event, handler)
+            audit.finish()
 
     def _handle_move(self, event: evt.Event):
         """Handle C-MOVE request and push DICOM image instances to move destination."""
@@ -633,50 +645,72 @@ class DicomScpService:
             yield 0
             return
 
-        # 1st yield: (addr, port, kwargs) including Storage presentation contexts matching the datasets' transfer syntax
-        storage_contexts = build_storage_contexts_for_datasets(all_datasets)
-        yield (addr, port, {"contexts": storage_contexts})
+        with CStoreAuditor(move_destination, all_datasets) as audit:
+            # 1st yield: (addr, port, kwargs), with contexts matching the datasets' transfer syntax
+            storage_contexts = build_storage_contexts_for_datasets(all_datasets)
+            yield (addr, port, {"contexts": storage_contexts, "evt_handlers": audit.handlers})
 
-        total_instances = len(all_datasets)
-        # 2nd yield: total sub-operations count
-        yield total_instances
+            total_instances = len(all_datasets)
+            # 2nd yield: total sub-operations count
+            yield total_instances
 
-        # 3rd+ yields: (status, dataset) pairs
-        for idx, ds in enumerate(all_datasets, 1):
-            if event.is_cancelled:
-                logger.warning("dicom_c_move_cancelled")
-                yield (0xFE00, None)
-                return
+            # 3rd+ yields: (status, dataset) pairs
+            for idx, ds in enumerate(all_datasets, 1):
+                if event.is_cancelled:
+                    logger.warning("dicom_c_move_cancelled")
+                    yield (0xFE00, None)
+                    return
 
-            patient_name = str(getattr(ds, "PatientName", ""))
-            patient_id_val = str(getattr(ds, "PatientID", ""))
-            study_inst_uid = str(getattr(ds, "StudyInstanceUID", ""))
-            series_inst_uid = str(getattr(ds, "SeriesInstanceUID", ""))
-            sop_inst_uid = str(getattr(ds, "SOPInstanceUID", ""))
-            instance_num = int(getattr(ds, "InstanceNumber", idx))
+                patient_name = str(getattr(ds, "PatientName", ""))
+                patient_id_val = str(getattr(ds, "PatientID", ""))
+                study_inst_uid = str(getattr(ds, "StudyInstanceUID", ""))
+                series_inst_uid = str(getattr(ds, "SeriesInstanceUID", ""))
+                sop_inst_uid = str(getattr(ds, "SOPInstanceUID", ""))
+                instance_num = int(getattr(ds, "InstanceNumber", idx))
 
-            ts_uid = getattr(getattr(ds, "file_meta", None), "TransferSyntaxUID", None)
-            ts_name = getattr(ts_uid, "name", str(ts_uid)) if ts_uid else "Unknown"
+                ts_uid = getattr(getattr(ds, "file_meta", None), "TransferSyntaxUID", None)
+                ts_name = getattr(ts_uid, "name", str(ts_uid)) if ts_uid else "Unknown"
 
-            logger.info(
-                "dicom_c_store_instance_pushed",
-                patient_name=patient_name,
-                patient_id=patient_id_val,
-                study_instance_uid=study_inst_uid,
-                series_instance_uid=series_inst_uid,
-                sop_instance_uid=sop_inst_uid,
-                instance_number=f"{instance_num}/{total_instances}",
-                transfer_syntax=ts_name,
-                transfer_syntax_uid=str(ts_uid) if ts_uid else None,
-                move_destination=move_destination,
-                dest_host=addr,
-                dest_port=port,
-            )
+                logger.info(
+                    "dicom_c_store_instance_pushed",
+                    patient_name=patient_name,
+                    patient_id=patient_id_val,
+                    study_instance_uid=study_inst_uid,
+                    series_instance_uid=series_inst_uid,
+                    sop_instance_uid=sop_inst_uid,
+                    instance_number=f"{instance_num}/{total_instances}",
+                    transfer_syntax=ts_name,
+                    transfer_syntax_uid=str(ts_uid) if ts_uid else None,
+                    move_destination=move_destination,
+                    dest_host=addr,
+                    dest_port=port,
+                )
 
-            yield (0xFF00, ds)
+                yield (0xFF00, ds)
+
+    def _handle_established(self, event: evt.Event) -> None:
+        """Start auditing the instances received over a new association."""
+        self._incoming_audits[event.assoc] = CStoreAuditor(self.ae_title)
+
+    def _handle_connection_closed(self, event: evt.Event) -> None:
+        """Write the audit file of a finished association, if it stored anything."""
+        audit = self._incoming_audits.pop(event.assoc, None)
+        if audit:
+            audit.finish()
 
     def _handle_store(self, event: evt.Event) -> int:
-        """Handle incoming C-STORE request and save DICOM file to storage_dir."""
+        """Handle incoming C-STORE request, and add it to the audit of its association."""
+        status = self._store_received_instance(event)
+        audit = self._incoming_audits.get(event.assoc) if event.assoc else None
+        if audit:
+            try:
+                audit.record(event.dataset, status, event.request.DataSet.getbuffer().nbytes)
+            except Exception as exc:
+                logger.warning("cstore_audit_record_failed", error=str(exc))
+        return status
+
+    def _store_received_instance(self, event: evt.Event) -> int:
+        """Save a received instance to storage_dir and return the C-STORE status."""
         requestor_ae = getattr(event.assoc.requestor, "ae_title", "UNKNOWN") if event.assoc else "UNKNOWN"
         logger.info("dicom_c_store_received", requestor_ae=requestor_ae)
         try:
@@ -745,6 +779,8 @@ class DicomScpService:
             (evt.EVT_C_GET, self._handle_get),
             (evt.EVT_C_MOVE, self._handle_move),
             (evt.EVT_C_STORE, self._handle_store),
+            (evt.EVT_ESTABLISHED, self._handle_established),
+            (evt.EVT_CONN_CLOSE, self._handle_connection_closed),
         ]
 
         for attempt in range(3):
@@ -812,12 +848,27 @@ class DicomScpService:
                 "target_port": target_port,
             }
 
+        with CStoreAuditor(target_ae_title, datasets) as audit:
+            return self._send_datasets(
+                datasets, target_ae_title, target_host, target_port, preferred_syntax, audit.handlers
+            )
+
+    def _send_datasets(
+        self,
+        datasets: list[Dataset],
+        target_ae_title: str,
+        target_host: str,
+        target_port: int,
+        preferred_syntax: str | None,
+        evt_handlers: list[Any],
+    ) -> dict[str, Any]:
+        """Open an association, send the datasets, and describe the outcome."""
         first_ds = datasets[0]
         ae = AE(ae_title=self.ae_title)
         ae.requested_contexts = build_storage_contexts_for_datasets(datasets, preferred_syntax=preferred_syntax)
 
         try:
-            assoc = ae.associate(target_host, target_port, ae_title=target_ae_title)
+            assoc = ae.associate(target_host, target_port, ae_title=target_ae_title, evt_handlers=evt_handlers)
         except Exception as exc:
             err_msg = f"Failed to connect to target AE '{target_ae_title}' at {target_host}:{target_port}: {exc}"
             logger.error(

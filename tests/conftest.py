@@ -14,9 +14,10 @@ from dicom_py_mock_server.api.dicomweb_routes import dicomweb_service  # noqa: E
 
 
 @pytest.fixture(autouse=True)
-def default_non_stress_env(monkeypatch):
-    """Default tests to non-stress mode, including when it is enabled by an environment variable."""
+def default_test_env(monkeypatch, tmp_path_factory):
+    """Default tests to non-stress mode, and keep C-STORE audit files out of the working directory."""
     monkeypatch.setattr(config, "stress", False)
+    monkeypatch.setattr(config, "csv_path", str(tmp_path_factory.getbasetemp() / "csv"))
     dicomweb_service.clear_stress_cache()
     yield
     dicomweb_service.clear_stress_cache()
