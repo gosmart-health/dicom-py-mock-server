@@ -38,7 +38,7 @@ def test_cstore_audit_record_creation():
     assert record.transfer_rate_kbps == 1024.5
 
 
-def test_push_study_generates_accepted_csv(tmp_path: Path):
+def test_audit_session_writes_compliant_csv(tmp_path: Path):
     """Verify audit session records transfers and writes compliant CSV file."""
     session = CStoreAuditSession(
         destination_ae="TEST_PACS",
