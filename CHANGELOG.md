@@ -8,10 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [!NOTE]
 > **Source-Code Release Distribution**: Releases of `dicom-py-mock-server` are distributed strictly as source-code releases. No binary compilation or wheel build pipeline is required.
 
-## [Unreleased]
+## [0.4.2] - 2026-12-30
 
 ### Security
-- **STOW-RS UID Validation**: Instances whose Study, Series, or SOP Instance UID is not a valid DICOM UID (dot-separated digits, at most 64 characters) are now rejected with `FailureReason = 0x0110`. Previously a crafted UID could write a `.dcm` file outside the `received` directory.
+- **STOW-RS UID Validation (#50)**: Instances whose Study, Series, or SOP Instance UID is not a valid DICOM UID (dot-separated digits, at most 64 characters) are now rejected with `FailureReason = 0x0110`. Previously a crafted UID could write a `.dcm` file outside the `received` directory. Updating is recommended for any server reachable from a network.
+- **Dependency Updates**: Updated `filelock` to 4.7.0 and `tornado` to 6.6.2 to fix known vulnerabilities.
+
+### Added
+- **FHIR-Driven Worklist Generation**: `GOSMART_MS_WML_GENERATOR_MODE=fhir` generates MWL and C-FIND entries from a peer FHIR plugin service instead of synthetic patients. Configured with `GOSMART_MS_FHIR_PLUGIN_URL`, `GOSMART_MS_FHIR_PATIENT_COUNT`, and `GOSMART_MS_FHIR_PATIENT_ID_SYSTEM`. Includes the `start-fhir.sh` and `start-fhir.ps1` launch scripts.
+- **DIMSE C-GET**: Added C-GET support for the Patient Root and Study Root models.
+
+### Changed
+- **Default DICOM Listener**: The default AE title is now `GOSMART_MOCK` (was `GOSMART_SCP`) and the default port is now `11114` (was `11112`). Update clients that rely on the old defaults, or set `GOSMART_MS_SCP_AE_TITLE` and `GOSMART_MS_SCP_PORT`.
+- **Synthea Identifiers**: Generated accession numbers and fallback patient IDs for Synthea data no longer include the `GSH-` prefix.
+- **Documentation**: Moved the user guide and conformance statement to a Zensical site under `docs/mkdocs`.
+- **CI**: Unit tests run on Linux with Python 3.13 and 3.14. `pip-audit` temporarily ignores Pillow `CVE-2026-137940`, which has no fixed release yet (#48).
+
+### Fixed
+- **Auto-Push**: Generated studies are no longer skipped. A study that fails to send stays in the queue and is retried.
+- **Version Reporting**: `/health`, the OpenAPI document, and the MCP server info now report the release version. They previously reported 0.3.5.
 
 ## [0.4.1] - 2026-10-21
 
