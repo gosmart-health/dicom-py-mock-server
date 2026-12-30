@@ -44,9 +44,11 @@ This document details the Software Bill of Materials (SBOM), SOUP (Software of U
 * **Local Network Limitation:** `dicom-py-mock-server` is designed exclusively for deployment on local networks as a Mock SCP for headless test automation in CI/CD pipelines and stress testing.
 * **Non-Clinical Boundary:** It is strictly **not intended for clinical production use or clinical uptime evaluation**. Downstream medical device manufacturers needing clinical-grade implementations must consult [GoSmart.health](https://gosmart.health).
 
-### 3.3 Data Privacy (PHI & Synthetic Data Assurance)
-* `dicom-py-mock-server` generates **purely synthetic** DICOM datasets using template SOP instances and realistic gender-aligned names synthesized from static JSON lists.
-* No real Protected Health Information (PHI) or clinical patient data is read, ingested, or stored by the mock generation engine.
+### 3.3 Data Handling and Privacy
+* **The server stores whatever is sent to it.** Images received by C-STORE or STOW-RS are saved to disk unchanged, and orders received by HL7 or FHIR are held in the worklist. Nothing is de-identified, and nothing deletes the saved files automatically.
+* **Logs and audit files** can contain patient names and IDs, including the C-STORE audit CSV files.
+* **Generated data** is synthetic when it comes from the built-in generator. Data taken from templates, a FHIR server, or received messages is as identifiable as its source.
+* **QA tool, not a production server:** users must not make this service available on a public network. Use synthetic or de-identified test data.
 
 ### 3.4 Dependency Management & Vulnerability Tracking
 * All dependencies are locked using `uv.lock` to ensure deterministic builds.
