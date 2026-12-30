@@ -588,7 +588,7 @@ class McpService:
             elif name == "stop_scp":
                 result = self.scp_service.stop().model_dump()
             elif name == "get_mwl_status":
-                result = self.mwl_service.get_status().model_dump()
+                result = self.mwl_service.get_status()
             elif name in ("list_mwl_entries", "get_worklist", "show_worklist"):
                 result = [entry for entry in self.mwl_service.list_entries()]
             elif name == "generate_scanning_order":
@@ -618,6 +618,11 @@ class McpService:
                 request_model = MwlGenerateRequest.model_validate(arguments or {}) if arguments else None
                 custom_dict = request_model.model_dump(by_alias=True, exclude_none=True) if request_model else None
                 record = self.mwl_service.add_entry(custom=custom_dict)
+                if not record:
+                    return {
+                        "content": [{"type": "text", "text": "Failed to generate MWL entry."}],
+                        "isError": True,
+                    }
                 result = {
                     "success": True,
                     "patient_id": record["patient_id"],
@@ -642,9 +647,9 @@ class McpService:
                     ),
                 }
             elif name == "start_mwl_auto_generation":
-                result = self.mwl_service.start_auto_generation().model_dump()
+                result = self.mwl_service.start_auto_generation()
             elif name == "stop_mwl_auto_generation":
-                result = self.mwl_service.stop_auto_generation().model_dump()
+                result = self.mwl_service.stop_auto_generation()
             elif name == "move_study":
                 patient_id = (arguments or {}).get("patient_id") or (arguments or {}).get("patientId")
                 accession = (
