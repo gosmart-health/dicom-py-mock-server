@@ -626,6 +626,24 @@ Modality codes adhere to standard PS 3.16 CID 29 (Acquisition Modality): `CT`, `
 - Series Query Attributes & Fallbacks: Series queries (`/studies/{studyUID}/series`, `/series`) include `SeriesDate` (0008,0021), `SeriesTime` (0008,0031), `PresentationCreationDate` (0070,0082), and `PresentationCreationTime` (0070,0083). For PR series lacking explicit `PresentationCreationDate`/`PresentationCreationTime`, values gracefully fall back to `SeriesDate`/`SeriesTime` or `StudyDate`/`StudyTime`.
 - Supports `includefield` query parameter (e.g. `includefield=00700082,00700083` or `includefield=all`).
 
+**Strict requests.** A request that cannot be fulfilled as asked is refused, and the reason is logged and returned:
+
+| Request | Response |
+| :--- | :--- |
+| Unsupported transfer syntax | `406` (unless `*` is also accepted) |
+| Unsupported rendered image format or WADO-URI `contentType` | `406` |
+| Frame number that the instance does not have, also in a list with valid ones | `404` |
+| Pixel data that cannot be decoded | `500` |
+| Frame that cannot be encoded in the requested transfer syntax | `406` |
+
+**QIDO-RS matching.** Parameters can be given by keyword or tag (`PatientID` or `00100020`). UID attributes accept a comma-separated list. As PS3.18 requires, unsupported parameters are ignored; the response names them in a `Warning: 299` header. `includefield` works for studies, series, and instances.
+
+| Level | Matching attributes |
+| :--- | :--- |
+| Study | `PatientID`, `PatientName`, `PatientBirthDate`, `PatientSex`, `StudyInstanceUID`, `StudyDate`, `StudyTime`, `AccessionNumber`, `StudyDescription`, `InstitutionName`, `ReferringPhysicianName`, `ModalitiesInStudy` |
+| Series | `PatientID`, `PatientName`, `StudyInstanceUID`, `AccessionNumber`, `StudyDate`, `StudyTime`, `InstitutionName`, `Modality`, `SeriesInstanceUID`, `SeriesNumber`, `SeriesDescription`, `SeriesDate`, `SeriesTime`, `PerformingPhysicianName` |
+| Instance | `PatientID`, `PatientName`, `StudyInstanceUID`, `SeriesInstanceUID`, `SeriesNumber`, `Modality`, `SOPInstanceUID`, `SOPClassUID`, `InstanceNumber` |
+
 #### 8.5.2 WADO-RS Retrieve Services
 - Media Types:
   - Full DICOM Instances: `multipart/related; type="application/dicom"`

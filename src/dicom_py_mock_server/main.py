@@ -6,11 +6,13 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from dicom_py_mock_server.api import dicomweb_router, fhir_router, hl7_router, hl7_server, mcp_router, router
 from dicom_py_mock_server.api.routes import mwl_service, scp_service
 from dicom_py_mock_server.config import config
 from dicom_py_mock_server.logging_config import get_logger, setup_logging
+from dicom_py_mock_server.services.dicomweb import DicomWebError
 
 # Initialize logging system
 setup_logging(config)
@@ -127,6 +129,13 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["*"],
 )
+
+
+@app.exception_handler(DicomWebError)
+async def dicomweb_error_handler(request: Request, exc: DicomWebError) -> JSONResponse:
+    """Log why a DICOMweb request was refused and report it to the client."""
+    logger.warning("dicomweb_request_refused", path=request.url.path, status=exc.status_code, reason=exc.detail)
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
 @app.middleware("http")
