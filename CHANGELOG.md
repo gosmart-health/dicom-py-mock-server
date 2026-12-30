@@ -8,6 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > [!NOTE]
 > **Source-Code Release Distribution**: Releases of `dicom-py-mock-server` are distributed strictly as source-code releases. No binary compilation or wheel build pipeline is required.
 
+## [0.5.0] - 2026-12-30
+
+This release fixes how images are stored, converted, and retrieved, and rejects orders that were previously accepted by mistake. Read **Changed** before upgrading.
+
+### Added
+- **C-STORE Audit Files (#56)**: Every C-STORE association now writes a CSV file to `GOSMART_MS_CSV_PATH` (default `./csv`), with one row per image: `Accepted`, `Rejected`, `No Connection`, or `Dropped`. This covers incoming C-STORE, C-MOVE, C-GET, direct moves, and auto-push. The files contain patient names and IDs, and nothing deletes old ones. If auto-push cannot reach its target, every retry writes a file. Set `GOSMART_MS_CSV_PATH` to empty to turn auditing off.
+- **`GOSMART_MS_GENERATE_UNKNOWN_STUDIES` (#53)**: Set to `false` so that DICOM requests for unknown studies match nothing. The default, `true`, still generates a mock study.
+
+### Changed
+- **HL7 Orders (#54)**: Only `ORM^O01`, `OMG^O19`, and `OMI^O23` messages with an `ORC-1` of `NW`, `SN`, `XO`, `CA`, `OC`, `DC`, or empty are accepted. Other messages get an `AR` acknowledgement, or HTTP 422 from `/api/v1/hl7/simulate`, and create no worklist entry.
+- **FHIR Orders (#54)**: Orders that do not identify a patient, or whose patient reference is not in the bundle, are rejected. They were previously assigned to the first patient or a random one.
+- **C-FIND Results (#53)**: C-FIND now lists every study in the storage folder, as QIDO-RS already did. Files left from earlier runs will appear. An unknown series or instance of a known study now matches nothing.
+- **Instance Count Limit (#52)**: Requests for more than 1024 instances return HTTP 422.
+- **STOW-RS Multipart Parsing (#51)**: Multipart boundaries must be on their own line, as RFC 2046 requires.
+
+### Fixed
+- **Stored Study Retrieval (#53)**: C-FIND, C-MOVE, C-GET, `/api/v1/move`, and the MCP `move_study` tool return the studies received by C-STORE or STOW-RS, including after a restart. They previously returned generated mock images. Patients with both stored and worklist studies now get both.
+- **Received Images (#51)**: STOW-RS no longer removes bytes from the end of uploaded images. C-STORE returns `0x0110` when a file cannot be saved, instead of success.
+- **Image Integrity (#52)**: Requesting metadata, a limited number of instances, or a JPEG conversion no longer changes or shortens the images returned by later requests. A limit on a series now applies to that series.
+- **Color and High Bit Depth Images (#52)**: Color images, including multi-frame, render and convert to JPEG correctly. Signed images and images wider than 12 bits no longer wrap around when converted.
+- **MCP Worklist Tools (#55)**: `get_mwl_status`, `start_mwl_auto_generation`, and `stop_mwl_auto_generation` no longer fail on every call. `generate_mwl_entry` returns a clear message when no entry can be created.
+
 ## [0.4.2] - 2026-12-30
 
 ### Security
