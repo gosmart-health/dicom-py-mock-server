@@ -46,6 +46,31 @@ def _normalize_fhir_dict(d: dict[str, Any]) -> dict[str, Any]:
     return d
 
 
+def _resolve_patient(sr: ServiceRequest, patients: dict[str, Patient]) -> Patient | None:
+    """Return the Patient resource that a ServiceRequest refers to, or None if there is no match."""
+    reference = (sr.subject.reference if sr.subject else None) or ""
+    if reference.startswith("#"):
+        contained = [res for res in sr.contained or [] if isinstance(res, Patient)]
+        return next((res for res in contained if res.id == reference[1:]), None)
+    if reference:
+        return patients.get(reference) or patients.get(reference.split("/")[-1])
+
+    # Without a reference, the patient is only unambiguous when the bundle holds exactly one.
+    # Each patient is indexed by both id and fullUrl, so count distinct resources.
+    distinct = {id(res): res for res in patients.values()}
+    return next(iter(distinct.values())) if len(distinct) == 1 else None
+
+
+def _subject_identity(sr: ServiceRequest) -> tuple[str, str]:
+    """Return (patient_id, patient_name) taken from the subject itself, for orders sent without a Patient."""
+    if not sr.subject:
+        return "", ""
+    identifier = getattr(sr.subject.identifier, "value", None)
+    reference = sr.subject.reference or ""
+    patient_id = identifier or ("" if reference.startswith("#") else reference.split("/")[-1].split(":")[-1])
+    return patient_id, sr.subject.display or "UNKNOWN^PATIENT"
+
+
 class FhirParserService:
     """Service to parse FHIR imaging bundles into Modality Worklist (MWL) entries."""
 
@@ -112,13 +137,7 @@ class FhirParserService:
 
         for sr in service_requests:
             # 1. Resolve Patient
-            patient = None
-            if sr.subject and sr.subject.reference:
-                ref_key = sr.subject.reference.split("/")[-1]
-                patient = patients.get(ref_key) or patients.get(sr.subject.reference)
-            if not patient and patients:
-                # Fallback to the first patient in the bundle
-                patient = next(iter(patients.values()))
+            patient = _resolve_patient(sr, patients)
 
             # Extract Patient Demographics
             patient_id = ""
@@ -131,6 +150,10 @@ class FhirParserService:
             patient_name = ""
             if patient and patient.name:
                 patient_name = format_human_name_to_dicom(patient.name[0])
+
+            if not patient and not patients:
+                # Order sent without any Patient resource: identify the patient from the subject
+                patient_id, patient_name = _subject_identity(sr)
 
             dob_str = ""
             if patient and patient.birthDate:
@@ -185,6 +208,14 @@ class FhirParserService:
             modality = self._determine_modality(sr, study_desc)
             if not study_desc:
                 study_desc = f"{modality} Procedure"
+
+            # Never guess the patient: a wrong assignment is worse than a rejected order
+            if not patient and not patient_id:
+                subject_ref = (sr.subject.reference if sr.subject else None) or "none"
+                err_text = f"Rejected: Patient could not be identified (subject reference: {subject_ref})"
+                logger.warning("fhir_patient_unresolved", accession=accession, subject_reference=subject_ref)
+                rejections.append({"accession": accession, "modality": modality, "error": err_text})
+                continue
 
             # 5. Modality Validation
             if not self.mwl_service.has_modality_template(modality):

@@ -348,6 +348,7 @@ The server runs a built-in, zero-dependency `asyncio` TCP socket listener runnin
 - **Demographic Integrity**: Ingests `ORM^O01` messages and transfers patient demographics (`PatientName`, `PatientID`, `PatientBirthDate`, `PatientSex`, `AccessionNumber`, `Modality`, `Physicians`) directly into active MWL entries without altering or anonymizing values.
 - **Modality Validation**: Checks requested modality against available template images (`templates/sample_ct`, `templates/sample_mr`). Orders requesting unsupported modalities are rejected with an MLLP `ACK^O01` containing `MSA|AE|<MsgID>|Rejected: No template images available for modality '<MOD>'`.
 - **Order Cancellation**: Messages with `ORC-1` set to `CA`, `OC`, or `DC` automatically locate and remove matching MWL entries.
+- **Accepted Messages**: `ORM^O01`, `OMG^O19`, and `OMI^O23` with `ORC-1` set to `NW`, `SN`, `XO`, `CA`, `OC`, or `DC`. An empty `ORC-1` means a new order. Other messages are rejected with `AR` and do not change the worklist.
 - **Downstream Retrieval**: Once an order is ingested into MWL, requesting the study via DICOM C-MOVE (`movescu`), C-GET (`getscu`), or DICOMweb WADO-RS dynamically synthesizes instances carrying the order's exact demographics.
 
 ### HL7 Message Pusher CLI Utility (`push_hl7`)
@@ -414,6 +415,12 @@ curl -X POST "http://127.0.0.1:8000/api/v1/fhir_service_request" \
      }'
 ```
 Orders with `status` set to `revoked` or `entered-in-error` automatically remove the matching MWL item.
+
+**Patient matching:** an order is only accepted for the patient it identifies.
+
+- In a bundle with Patient resources, `subject.reference` must match one of them. If the reference is missing, the bundle must contain exactly one patient.
+- Without a Patient resource, the patient ID comes from `subject.identifier` or `subject.reference`, and the name from `subject.display` (`UNKNOWN^PATIENT` if omitted). Other missing demographics are filled with mock values.
+- Otherwise the order is rejected. The response is HTTP `422` if no order in the request could be processed.
 
 ### Identifier Parsing Behavior & Enterprise Hospital Note
 > [!NOTE]

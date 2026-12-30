@@ -96,7 +96,7 @@ The server supports negotiation and automatic on-the-fly transcoding across the 
 
 | Protocol | Transport | Port / Endpoint | Order Type | Action |
 | :--- | :--- | :--- | :--- | :--- |
-| **HL7 v2.3 / v2.5** | MLLP over TCP | Port `2575` (default) | `ORM^O01` (NW, SN, XO, CA, OC, DC) | Ingests radiology orders, creates/purges MWL entries, returns MLLP `ACK^O01` (`AA`/`AE`). |
+| **HL7 v2.3 / v2.5** | MLLP over TCP | Port `2575` (default) | `ORM^O01`, `OMG^O19`, `OMI^O23` (NW, SN, XO, CA, OC, DC) | Ingests radiology orders, creates/purges MWL entries, returns MLLP `ACK^O01` (`AA`/`AE`/`AR`). |
 | **HL7 FHIR R4 / R5** | HTTP REST POST | `/api/v1/fhir_service_request`<br>`/api/v1/fhir/Bundle`<br>`/api/v1/fhir/ServiceRequest` | `Bundle`, `ServiceRequest` | Ingests FHIR imaging order resources, creates/purges MWL entries, returns JSON receipt. |
 
 ---
