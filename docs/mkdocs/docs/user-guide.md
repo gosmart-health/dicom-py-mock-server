@@ -506,7 +506,7 @@ A developer utility is provided in `util/synthea_loader.py` (with shell wrappers
 
 > ## VERY IMPORTANT
 > 
-> Use the `hapi-fhir-loader.sh` if you are loading into a HAPI FHIR server.
+> Use `hapi_fhir_loader.sh` if you are loading into a HAPI FHIR server.
 > 
 
 ```bash
