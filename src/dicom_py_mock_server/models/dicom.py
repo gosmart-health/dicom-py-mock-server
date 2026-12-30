@@ -165,6 +165,8 @@ class MwlGenerateRequest(BaseModel):
     department: str | None = None
     num_instances: int | None = Field(
         default=None,
+        ge=1,
+        le=1024,
         validation_alias=AliasChoices("num_instances", "numInstances"),
     )
     institution_name: str | None = Field(

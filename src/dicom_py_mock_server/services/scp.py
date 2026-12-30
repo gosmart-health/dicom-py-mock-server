@@ -148,7 +148,7 @@ def adapt_dataset_for_accepted_context(ds: Any, accepted_contexts: list[Any]) ->
                 accepted_ts = cx.transfer_syntax[0]
 
     if accepted_ts and ds_ts != accepted_ts:
-        ds = DicomGeneratorService.apply_transfer_syntax(ds, str(accepted_ts))
+        ds = DicomGeneratorService.converted_to_transfer_syntax(ds, str(accepted_ts))
     return ds
 
 
@@ -669,6 +669,8 @@ class DicomScpService:
             )
             file_path = out_dir / f"stored_{sop_uid}.dcm"
             ds.save_as(file_path, enforce_file_format=True)
+            if self.dicomweb_service:
+                self.dicomweb_service.clear_cache(str(getattr(ds, "StudyInstanceUID", "")) or None)
             logger.info("dicom_c_store_saved", path=str(file_path), sop_instance_uid=str(sop_uid))
         except Exception as exc:
             logger.error("dicom_c_store_save_failed", error=str(exc))
