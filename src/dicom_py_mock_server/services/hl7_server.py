@@ -16,6 +16,22 @@ logger = structlog.get_logger(__name__)
 MLLP_START_BLOCK = b"\x0b"  # <SB> (Vertical Tab 0x0B)
 MLLP_END_BLOCK = b"\x1c\r"  # <EB><CR> (File Separator 0x1C + Carriage Return 0x0D)
 
+# Order messages accepted in MSH-9, as message code -> trigger event
+ORDER_MESSAGE_TYPES = {"ORM": "O01", "OMG": "O19", "OMI": "O23"}
+CREATE_ORDER_CONTROLS = ("NW", "SN", "XO")
+CANCEL_ORDER_CONTROLS = ("CA", "OC", "DC")
+
+
+def _unsupported_message_reason(fields: dict[str, Any]) -> str | None:
+    """Return why a parsed message cannot be handled as an imaging order, or None if it can."""
+    # MSH-9 is code^trigger, optionally followed by a structure ID. Some senders omit the trigger.
+    code, trigger, *_ = [*fields["message_type"].upper().split("^"), ""]
+    if code not in ORDER_MESSAGE_TYPES or trigger not in ("", ORDER_MESSAGE_TYPES[code]):
+        return f"Unsupported message type '{fields['message_type']}'"
+    if fields["order_control"] not in CREATE_ORDER_CONTROLS + CANCEL_ORDER_CONTROLS:
+        return f"Unsupported order control '{fields['order_control']}'"
+    return None
+
 
 class Hl7MllpServer:
     """Non-blocking asyncio MLLP TCP server for HL7 v2 communication."""
@@ -74,8 +90,32 @@ class Hl7MllpServer:
 
         order_control = fields["order_control"]
 
+        # Anything that is not an imaging order must not touch the worklist
+        unsupported_reason = _unsupported_message_reason(fields)
+        if unsupported_reason:
+            self.messages_rejected += 1
+            rejection_text = f"Rejected: {unsupported_reason}"
+            logger.warning(
+                "hl7_message_unsupported",
+                message_type=fields["message_type"],
+                order_control=order_control,
+                message_control_id=fields["message_control_id"],
+            )
+            ack = build_hl7_ack(
+                fields,
+                ack_code="AR",
+                text_message=rejection_text,
+                app_name=self.app_name,
+                facility=self.facility,
+            )
+            return {
+                "status": "rejected",
+                "error": rejection_text,
+                "fields": fields,
+            }, ack
+
         # Order Cancellation
-        if order_control in ("CA", "OC", "DC"):
+        if order_control in CANCEL_ORDER_CONTROLS:
             removed_count = self.mwl_service.remove_entry(
                 accession=fields["accession"],
                 study_uid=fields.get("study_uid"),

@@ -1,5 +1,7 @@
 """Unit and API tests for FHIR ServiceRequest bundle parsing and MWL integration."""
 
+import copy
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -293,3 +295,89 @@ def test_format_human_name_to_dicom():
     # None and empty
     assert format_human_name_to_dicom(None) == ""
     assert format_human_name_to_dicom(HumanName()) == ""
+
+
+@pytest.fixture
+def order_parser():
+    """Create a parser with its own empty worklist."""
+    return FhirParserService(mwl_service=MwlGeneratorService(app_config=AppConfig(templates_path="./templates")))
+
+
+def _ct_bundle(subject: dict) -> dict:
+    bundle = copy.deepcopy(SAMPLE_FHIR_CT_BUNDLE)
+    bundle["entry"][-1]["resource"]["subject"] = subject
+    return bundle
+
+
+OTHER_PATIENT = {"resource": {"resourceType": "Patient", "id": "other", "name": [{"family": "OTHER"}]}}
+
+
+def test_fhir_order_for_unknown_patient_is_rejected(order_parser):
+    """An order must never be assigned to a patient it does not reference."""
+    result = order_parser.process_bundle(_ct_bundle({"reference": "Patient/someone-else"}))
+
+    assert result["status"] == "rejected"
+    assert result["entries_created"] == []
+    assert "Patient/someone-else" in result["rejections"][0]["error"]
+    assert order_parser.mwl_service.list_entries() == []
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["Patient/pat-12345", "http://ehr.example/fhir/Patient/pat-12345", "urn:uuid:65cf2546-24a9-4674-8b65-e9df770d10b7"],
+)
+def test_fhir_order_uses_the_referenced_patient(order_parser, reference):
+    """The referenced patient is used even when another patient comes first in the bundle."""
+    bundle = _ct_bundle({"reference": reference})
+    bundle["entry"].insert(0, OTHER_PATIENT)
+    created = order_parser.process_bundle(bundle)["entries_created"]
+    assert [entry["patient_id"] for entry in created] == ["MRN-FHIR-9988"]
+
+
+def test_fhir_order_without_reference_needs_a_single_patient(order_parser):
+    """Without a reference, one patient is unambiguous and two are not."""
+    bundle = _ct_bundle({"display": "no reference"})
+    assert order_parser.process_bundle(bundle)["entries_created"][0]["patient_id"] == "MRN-FHIR-9988"
+
+    bundle["entry"].insert(0, OTHER_PATIENT)
+    assert order_parser.process_bundle(bundle)["status"] == "rejected"
+
+
+@pytest.mark.parametrize(
+    ("subject", "expected"),
+    [
+        ({"reference": "Patient/P-77", "display": "DOE^JANE"}, ("P-77", "DOE^JANE")),
+        ({"reference": "Patient/P-77"}, ("P-77", "UNKNOWN^PATIENT")),
+        ({"identifier": {"value": "MRN-5"}, "reference": "Patient/P-77"}, ("MRN-5", "UNKNOWN^PATIENT")),
+        ({"reference": "#p1"}, ("MRN-IN", "INNER^IVY")),
+    ],
+)
+def test_fhir_bare_service_request_uses_its_subject(order_parser, subject, expected):
+    """A ServiceRequest sent on its own takes the patient identity from its subject."""
+    order = _ct_bundle(subject)["entry"][-1]["resource"]
+    order["contained"] = [
+        {
+            "resourceType": "Patient",
+            "id": "p1",
+            "identifier": [{"value": "MRN-IN"}],
+            "name": [{"family": "INNER", "given": ["IVY"]}],
+        }
+    ]
+    created = order_parser.process_bundle(order)["entries_created"]
+    assert [(entry["patient_id"], entry["patient_name"]) for entry in created] == [expected]
+
+
+def test_fhir_bare_service_request_without_identity_is_rejected(order_parser):
+    """An order that does not identify any patient is refused."""
+    order = _ct_bundle({"display": "somebody"})["entry"][-1]["resource"]
+    assert order_parser.process_bundle(order)["status"] == "rejected"
+
+
+def test_fhir_cancellation_does_not_need_the_patient(order_parser):
+    """A revoked order is removed by accession number even if its patient cannot be resolved."""
+    order_parser.process_bundle(SAMPLE_FHIR_CT_BUNDLE)
+    bundle = _ct_bundle({"reference": "Patient/someone-else"})
+    bundle["entry"][-1]["resource"]["status"] = "revoked"
+
+    assert order_parser.process_bundle(bundle)["entries_removed"] == 1
+    assert order_parser.mwl_service.list_entries() == []

@@ -105,6 +105,51 @@ def test_hl7_ack_construction():
     assert "MSA|AE|MSG-999|Modality rejected" in ack_ae
 
 
+@pytest.mark.parametrize(
+    ("message_type", "order_control"),
+    [("ADT^A01", "NW"), ("ORU^R01", "NW"), ("ORM^O02", "NW"), ("", "NW"), ("ORM^O01", "SC"), ("ORM^O01", "ZZ")],
+)
+def test_hl7_non_orders_are_rejected_without_creating_entries(
+    test_hl7_server, test_mwl_service, message_type, order_control
+):
+    """Messages that are not imaging orders are refused with AR and leave the worklist unchanged."""
+    raw = SAMPLE_HL7_CT_ORM.replace("ORM^O01", message_type).replace("ORC|NW", f"ORC|{order_control}")
+    summary, ack = test_hl7_server.process_raw_message(raw)
+
+    assert summary["status"] == "rejected"
+    assert "MSA|AR|MSG-CT-001|Rejected: Unsupported" in ack
+    assert test_mwl_service.list_entries() == []
+    assert test_hl7_server.messages_rejected == 1
+
+
+@pytest.mark.parametrize("message_type", ["ORM^O01", "ORM", "ORM^O01^ORM_O01", "OMG^O19", "OMI^O23^OMI_O23"])
+@pytest.mark.parametrize("order_control", ["NW", "SN", "XO", ""])
+def test_hl7_order_message_variants_are_accepted(test_hl7_server, test_mwl_service, message_type, order_control):
+    """Documented order message types and controls create an entry. An empty ORC-1 means a new order."""
+    raw = SAMPLE_HL7_CT_ORM.replace("ORM^O01", message_type).replace("ORC|NW", f"ORC|{order_control}")
+    summary, ack = test_hl7_server.process_raw_message(raw)
+
+    assert summary["status"] == "created"
+    assert "MSA|AA|" in ack
+    assert len(test_mwl_service.list_entries()) == 1
+
+
+def test_hl7_simulate_endpoint_rejects_non_orders():
+    """The HTTP endpoint reports a refused message with 422 and the HL7 acknowledgement."""
+    from fastapi.testclient import TestClient
+
+    from dicom_py_mock_server.main import app
+
+    res = TestClient(app).post(
+        "/api/v1/hl7/simulate",
+        content=SAMPLE_HL7_CT_ORM.replace("ORM^O01", "ADT^A01"),
+        headers={"Content-Type": "text/plain"},
+    )
+    assert res.status_code == 422
+    assert res.headers["X-HL7-Status"] == "rejected"
+    assert "MSA|AR|" in res.text
+
+
 def test_hl7_server_creates_mwl_without_demographic_alteration(test_hl7_server, test_mwl_service):
     """Verify that receiving an HL7 order creates an MWL item with the EXACT demographic values."""
     summary, ack = test_hl7_server.process_raw_message(SAMPLE_HL7_CT_ORM)
