@@ -146,7 +146,7 @@ All configuration settings can be defined in a `.env` file in the root workspace
 | `GOSMART_MS_FHIR_PATIENT_COUNT` | `GOSMART_FHIR_PATIENT_COUNT`, `FHIR_PATIENT_COUNT` | `200` | Batch size (`count`, 1–1000) for patient imaging bundles requested per query from the FHIR imaging plugin. |
 | `GOSMART_MS_FHIR_PATIENT_ID_SYSTEM` | `FHIR_PATIENT_ID_SYSTEM` | `urn:oid:2.16.840.1.113883.4.3.25` | Target `patient.identifier.system` URI used to select primary Patient ID in FHIR mode (`GOSMART_MS_WML_GENERATOR_MODE=fhir`). Studies are skipped with a warning if matching identifier is absent. |
 | `GOSMART_MS_MCP_ENABLED` | `MCP_ENABLED` | `true` | Enable Model Context Protocol (MCP) SSE integration endpoints. |
-| `GOSMART_MS_MCP_SSE_PATH` | `MCP_SSE_PATH` | `/sse` | Base HTTP endpoint path for MCP SSE streams. |
+| `GOSMART_MS_MCP_SSE_PATH` | `MCP_SSE_PATH` | `/sse` | Base HTTP endpoint path for MCP SSE streams. Read at startup. `/api/v1/sse` always works too. |
 | `GOSMART_MS_SYNTHETIC_MODE` | `SYNTHETIC_MODE` | `false` | Enable synthetic slice volume generation (slice range bounds and cyclic rotation) instead of non-synthetic mode (exact template slice counts). |
 | `GOSMART_MS_MIN_SLICES` | `MIN_SLICES` | `8` | Minimum slice count for synthetic series generation (used when `SYNTHETIC_MODE=true`). |
 | `GOSMART_MS_MAX_SLICES` | `MAX_SLICES` | `24` | Maximum slice count for synthetic series volume generation (used when `SYNTHETIC_MODE=true`). |
@@ -169,7 +169,7 @@ All configuration settings can be defined in a `.env` file in the root workspace
 | `GOSMART_MS_HL7_PORT` | `HL7_PORT` | `2575` | HL7 v2 MLLP listener TCP port. |
 | `GOSMART_MS_HL7_APP_NAME` | `HL7_APP_NAME` | `GOSMART_MWL` | Receiving Application name for HL7 MSH and ACK segments. |
 | `GOSMART_MS_HL7_FACILITY` | `HL7_FACILITY` | `GOSMART_HOSP` | Receiving Facility name for HL7 MSH and ACK segments. |
-| `GOSMART_MS_FHIR_ENABLED` | `FHIR_ENABLED` | `true` | Enable FHIR ServiceRequest / Bundle REST endpoints. |
+| `GOSMART_MS_FHIR_ENABLED` | `FHIR_ENABLED` | `true` | Enable FHIR ServiceRequest / Bundle REST endpoints. When `false`, they return 403. |
 | `GOSMART_MS_APP_NAME` | `APP_NAME` | `DICOM Mock Server` | Application display name. |
 | `GOSMART_MS_APP_VERSION` | `APP_VERSION` | `0.3.3` | Application version string. |
 

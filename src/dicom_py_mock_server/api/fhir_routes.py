@@ -4,7 +4,7 @@ import json
 import urllib.parse
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from dicom_py_mock_server.api.routes import generator_service, mwl_service
 from dicom_py_mock_server.config import config
@@ -17,9 +17,14 @@ fhir_service = FhirParserService(mwl_service=mwl_service)
 synthea_utils = SyntheaUtils(synthea_output_folder="", mwl_service=mwl_service)
 
 
-@router.post("/api/v1/fhir_service_request")
-@router.post("/api/v1/fhir/Bundle")
-@router.post("/api/v1/fhir/ServiceRequest")
+def _require_fhir_enabled() -> None:
+    if not config.fhir_enabled:
+        raise HTTPException(status_code=403, detail="FHIR order endpoints are disabled in server configuration.")
+
+
+@router.post("/api/v1/fhir_service_request", dependencies=[Depends(_require_fhir_enabled)])
+@router.post("/api/v1/fhir/Bundle", dependencies=[Depends(_require_fhir_enabled)])
+@router.post("/api/v1/fhir/ServiceRequest", dependencies=[Depends(_require_fhir_enabled)])
 def ingest_fhir_order(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """Ingest a FHIR imaging order bundle or ServiceRequest and create MWL entries."""
     if not payload:

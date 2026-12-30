@@ -14,7 +14,6 @@ from dicom_py_mock_server.services.mcp import McpService
 
 logger = get_logger(__name__)
 
-mcp_router = APIRouter()
 mcp_service = McpService(
     app_config=config,
     generator_service=generator_service,
@@ -56,8 +55,6 @@ async def sse_event_generator(request: Request, session_id: str) -> AsyncGenerat
         mcp_service.remove_session(session_id)
 
 
-@mcp_router.get("/sse")
-@mcp_router.get("/api/v1/sse")
 async def mcp_sse_endpoint(request: Request):
     """Establishes an SSE transport connection for MCP client."""
     if not config.mcp_enabled:
@@ -76,8 +73,6 @@ async def mcp_sse_endpoint(request: Request):
     )
 
 
-@mcp_router.post("/sse/messages")
-@mcp_router.post("/api/v1/sse/messages")
 async def mcp_post_messages(request: Request, session_id: str | None = None):
     """Accepts JSON-RPC 2.0 requests from MCP clients for an active SSE session."""
     if not config.mcp_enabled:
@@ -97,3 +92,16 @@ async def mcp_post_messages(request: Request, session_id: str | None = None):
         mcp_service.push_session_event(target_session_id, response_payload)
 
     return Response(status_code=202, content="Accepted", media_type="text/plain")
+
+
+def build_mcp_router(sse_path: str) -> APIRouter:
+    """Serve the MCP endpoints under the configured path, and always under /api/v1/sse."""
+    router = APIRouter()
+    configured = "/" + sse_path.strip().strip("/")
+    for path in dict.fromkeys((configured, "/api/v1/sse")):
+        router.add_api_route(path, mcp_sse_endpoint, methods=["GET"])
+        router.add_api_route(f"{path.rstrip('/')}/messages", mcp_post_messages, methods=["POST"])
+    return router
+
+
+mcp_router = build_mcp_router(config.mcp_sse_path)

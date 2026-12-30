@@ -587,19 +587,8 @@ class McpService:
             elif name == "generate_raw_dicom_image":
                 raw_req = RawImageGeneratorRequest.model_validate(arguments or {})
                 target_dir = (arguments or {}).get("storage_dir") or self.config.storage_dir
-                mock_req = MockDicomRequest(
-                    patient={"patient_id": raw_req.patient_id, "patient_name": raw_req.patient_name},
-                    study={"study_date": raw_req.study_date, "study_time": raw_req.study_time},
-                    num_instances=1,
-                    rows=raw_req.rows,
-                    columns=raw_req.columns,
-                    transfer_syntax=raw_req.transfer_syntax,
-                    burn_in_text=True,
-                    stress=raw_req.stress,
-                    include_slice_overlay=raw_req.include_slice_overlay,
-                )
                 resp = await asyncio.to_thread(
-                    self.generator_service.generate_and_save, mock_req, target_dir=target_dir
+                    self.generator_service.generate_raw_and_save, raw_req, target_dir=target_dir
                 )
                 result = resp.model_dump()
             elif name == "get_scp_status":
