@@ -2,8 +2,8 @@
 
 **Document Title:** DICOM Conformance Statement for GoSmart.Health DICOM Mock Server  
 **Software Name:** `dicom-py-mock-server`  
-**Software Release:** Version 0.4.0  
-**Document Release Date:** 2026-10-28  
+**Software Release:** Version 0.4.2  
+**Document Release Date:** 2026-12-30  
 **Standard Compliance:** NEMA PS 3.1 – PS 3.22 (DICOM Standard 2024c / 2025)  
 **Document Identifier:** DCS-GSMS-031  
 
@@ -147,6 +147,7 @@ The server supports negotiation and automatic on-the-fly transcoding across the 
 
 | Document Version | Date | Software Version | Author | Description |
 | :--- | :--- | :--- | :--- | :--- |
+| **1.5.1** | 2026-12-30 | v0.4.2 | GoSmart.Health Engineering Team | STOW-RS now rejects instances with malformed Study, Series, or SOP Instance UIDs (`FailureReason = 0x0110`). |
 | **1.5.0** | 2026-10-28 | v0.4.0 | GoSmart.Health Engineering Team | Added DIMSE Query/Retrieve C-GET Service Class Provider (SCP) support for Patient Root and Study Root models, reverse C-STORE SCU role negotiation, and transfer syntax adaptation. Added FHIR patient identifier system configuration (`GOSMART_MS_FHIR_PATIENT_ID_SYSTEM`) and raw demographics preservation. |
 | **1.4.0** | 2026-10-19 | v0.4.0 | GoSmart.Health Engineering Team | Added Synthea FHIR R4 Bundle ingestion, Patient/Study/Series generation, C-FIND and DICOMweb query support, and preserved native template Transfer Syntax UIDs without trans-conversion in non-synthetic template mode. |
 | **1.3.0** | 2026-10-02 | v0.3.5 | GoSmart.Health Engineering Team | Added automated study push (auto-push) C-STORE transmission with configurable target AE schema, intervalSec, targetHost, targetPort, dedicated background thread worker execution, and MCP auto_push tool integration. |

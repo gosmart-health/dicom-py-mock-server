@@ -233,6 +233,46 @@ def test_stow_invalid_payload_error_handling(client):
     assert resp_bad.status_code == 400
 
 
+@pytest.mark.parametrize("field", ["StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID"])
+@pytest.mark.parametrize("kind", ["parent", "absolute", "dots", "letters", "too_long"])
+@pytest.mark.filterwarnings("ignore:Invalid value for VR UI")
+def test_stow_rejects_uids_unsafe_for_paths(client, tmp_path, field, kind):
+    """UIDs are used as folder and file names, so malformed ones must be rejected without writing anything."""
+    bad_uid = {
+        "parent": "../../escaped",
+        "absolute": str(tmp_path / "escaped"),
+        "dots": "..",
+        "letters": "1.2.abc",
+        "too_long": "1." + "2" * 63,
+    }[kind]
+    ds = create_test_dataset()
+    setattr(ds, field, bad_uid)
+
+    res = client.post(
+        "/dicomweb/studies",
+        content=dataset_to_bytes(ds),
+        headers={"Content-Type": "application/dicom"},
+    )
+
+    assert res.status_code == 400
+    failed = res.json()["00081198"]["Value"][0]
+    assert failed["00081197"]["Value"] == [0x0110]
+    assert list(tmp_path.rglob("*.dcm")) == []
+    assert dicomweb_service._stow_datasets == {}
+
+
+def test_stow_invalid_uid_does_not_block_valid_instances(client):
+    """A batch with one malformed instance stores the valid one and reports the other as failed."""
+    good = create_test_dataset()
+    bad = create_test_dataset(study_uid="../../escaped", sop_uid="1.2.3.4.5.6.7.1.2")
+
+    body, content_type = encode_multipart_related_stow([good, bad])
+    res = client.post("/dicomweb/studies", content=body, headers={"Content-Type": content_type})
+
+    assert res.status_code == 202
+    assert set(dicomweb_service._stow_datasets) == {good.SOPInstanceUID}
+
+
 def test_stow_cross_protocol_qido_and_wado_retrieval(client):
     """Verify received instances are queryable via QIDO-RS and retrievable via WADO-RS."""
     study_uid = "2.16.840.1.113883.3.9999"
