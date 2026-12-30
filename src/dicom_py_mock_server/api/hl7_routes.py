@@ -1,6 +1,8 @@
 """FastAPI endpoints for HL7 MLLP service lifecycle and simulation."""
 
+import string
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, HTTPException, Response
 
@@ -37,6 +39,11 @@ async def stop_hl7_server() -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Failed to stop HL7 listener: {exc!s}") from exc
 
 
+def _header_value(value: str) -> str:
+    """Percent-encode characters that cannot be sent in an HTTP header."""
+    return quote(value, safe=string.punctuation + " ")
+
+
 @router.post("/simulate")
 def simulate_hl7_message(
     payload: str = Body(..., media_type="text/plain"),
@@ -53,6 +60,6 @@ def simulate_hl7_message(
         media_type="text/plain",
         headers={
             "X-HL7-Status": summary.get("status", "unknown"),
-            "X-HL7-Message-ID": summary.get("fields", {}).get("message_control_id", "UNKNOWN"),
+            "X-HL7-Message-ID": _header_value(summary.get("fields", {}).get("message_control_id", "UNKNOWN")),
         },
     )

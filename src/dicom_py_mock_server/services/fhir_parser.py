@@ -132,6 +132,7 @@ class FhirParserService:
             }
 
         created_entries: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
         removed_count = 0
         rejections: list[dict[str, Any]] = []
 
@@ -186,6 +187,22 @@ class FhirParserService:
                     patient_id=patient_id,
                     removed_count=cnt,
                 )
+                continue
+
+            # Only active orders are scheduled. A paused or finished one leaves the worklist.
+            if sr_status != "active":
+                cnt = 0
+                if sr_status in ("on-hold", "completed"):
+                    cnt = self.mwl_service.remove_entry(accession=accession, patient_id=patient_id)
+                    removed_count += cnt
+                reason_text = f"Not scheduled: ServiceRequest status is '{sr_status}'"
+                logger.info(
+                    "fhir_service_request_not_scheduled",
+                    status=sr_status,
+                    accession=accession,
+                    removed_count=cnt,
+                )
+                skipped.append({"accession": accession, "status": sr_status, "reason": reason_text})
                 continue
 
             # 4. Procedure Description & Modality
@@ -337,6 +354,7 @@ class FhirParserService:
             "entries_created": created_entries,
             "entries_removed": removed_count,
             "rejections": rejections,
+            "skipped": skipped,
         }
 
     @staticmethod
