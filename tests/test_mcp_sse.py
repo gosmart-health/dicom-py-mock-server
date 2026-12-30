@@ -1,6 +1,7 @@
 """Tests for MCP SSE transport and JSON-RPC tool endpoints."""
 
 import json
+import socket
 
 import pytest
 from fastapi.testclient import TestClient
@@ -114,6 +115,71 @@ async def test_mcp_service_jsonrpc_protocol(tmp_path):
 
     mcp_service.remove_session(session_id)
     assert mcp_service.get_session_queue(session_id) is None
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.mark.anyio
+async def test_every_listed_mcp_tool_runs(tmp_path, monkeypatch):
+    """Call every tool the server lists, so that a listed but broken tool cannot go unnoticed."""
+    monkeypatch.setattr(config, "storage_dir", str(tmp_path))
+    monkeypatch.setattr(config, "institution_name", config.institution_name)
+    monkeypatch.setattr(mcp_service.scp_service, "port", _free_port())
+    viewer_port = _free_port()
+    order = {"patient_name": "MCP^ALL", "patient_id": "MCP-ALL", "accession_number": "MCP-ALL-1", "modality": "CT"}
+    small_image = {"rows": 16, "columns": 16}
+
+    # In call order: the order is created before it is moved and removed
+    calls = {
+        "health_check": {},
+        "get_config": {"keys": ["scp_port"]},
+        "update_config": {"institution_name": config.institution_name},
+        "generate_mock_dicom": small_image,
+        "generate_raw_dicom_image": small_image,
+        "start_scp": {},
+        "get_scp_status": {},
+        "stop_scp": {},
+        "start_mwl_auto_generation": {},
+        "get_mwl_status": {},
+        "stop_mwl_auto_generation": {},
+        "generate_mwl_entry": {"modality": "CT", "numInstances": 1},
+        "generate_scanning_order": order,
+        "get_worklist": {},
+        "list_mwl_entries": {},
+        "move_study": {"patient_id": "NO-LISTENER", "target_ae_title": "NOWHERE", "target_port": viewer_port},
+        "remove_accession_number": {"accession_number": order["accession_number"]},
+        "auto_push": {"targetAeTitle": "NOWHERE", "intervalSec": 0},
+    }
+    assert set(calls) == {tool["name"] for tool in mcp_service.list_tools()}
+
+    results = {}
+    for name, arguments in calls.items():
+        response = await mcp_service.execute_tool(name, arguments)
+        text = response["content"][0]["text"]
+        assert response["isError"] is False, f"{name}: {text}"
+        results[name] = json.loads(text)
+
+    assert results["start_scp"]["is_running"] is True
+    assert results["stop_scp"]["is_running"] is False
+    assert results["start_mwl_auto_generation"]["is_auto_generating"] is True
+    assert "active_entries_count" in results["get_mwl_status"]
+    assert results["stop_mwl_auto_generation"]["is_auto_generating"] is False
+    assert any(entry["accession"] == "MCP-ALL-1" for entry in results["get_worklist"])
+    assert results["move_study"]["success"] is False
+    assert results["remove_accession_number"]["removed_count"] == 1
+
+
+@pytest.mark.anyio
+async def test_mcp_generate_mwl_entry_reports_failure(monkeypatch):
+    """When no entry can be generated, the tool returns a readable error."""
+    monkeypatch.setattr(mcp_service.mwl_service, "add_entry", lambda custom=None: None)
+    response = await mcp_service.execute_tool("generate_mwl_entry", {"modality": "US", "sex": "M"})
+    assert response["isError"] is True
+    assert response["content"][0]["text"] == "Failed to generate MWL entry."
 
 
 @pytest.mark.anyio
