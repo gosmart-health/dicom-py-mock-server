@@ -11,6 +11,7 @@ from fhir.resources.R4B.practitioner import Practitioner
 from fhir.resources.R4B.servicerequest import ServiceRequest
 
 from dicom_py_mock_server.models.fhir_models import format_human_name_to_dicom
+from dicom_py_mock_server.services.modality import detect_modality
 from dicom_py_mock_server.services.mwl_generator import MwlGeneratorService
 
 logger = structlog.get_logger(__name__)
@@ -222,9 +223,9 @@ class FhirParserService:
                     if site_coding and site_coding[0].display:
                         study_desc = site_coding[0].display
 
-            modality = self._determine_modality(sr, study_desc)
+            modality = self.mwl_service.resolve_modality(self._determine_modality(sr, study_desc))
             if not study_desc:
-                study_desc = f"{modality} Procedure"
+                study_desc = f"{modality or 'Imaging'} Procedure"
 
             # Never guess the patient: a wrong assignment is worse than a rejected order
             if not patient and not patient_id:
@@ -235,16 +236,16 @@ class FhirParserService:
                 continue
 
             # 5. Modality Validation
-            if not self.mwl_service.has_modality_template(modality):
-                err_text = f"Rejected: No template images available for modality '{modality}'"
+            reason_text = self.mwl_service.order_error(modality, sex)
+            if reason_text:
                 logger.warning(
-                    "fhir_modality_rejected_no_template",
+                    "fhir_order_rejected",
+                    reason=reason_text,
                     modality=modality,
                     accession=accession,
                     patient_id=patient_id,
-                    available_modalities=self.mwl_service.get_template_modalities(),
                 )
-                rejections.append({"accession": accession, "modality": modality, "error": err_text})
+                rejections.append({"accession": accession, "modality": modality, "error": f"Rejected: {reason_text}"})
                 continue
 
             # 6. Referring and Performing Physicians
@@ -374,13 +375,4 @@ class FhirParserService:
         if description:
             tokens.extend(description.upper().replace("-", " ").replace("_", " ").split())
 
-        clean_tokens = [t.strip(".,;:()") for t in tokens]
-        for m in ("PET", "PT", "MR", "CT", "US", "DX", "CR", "XA", "NM", "MG", "RF", "OT"):
-            if m in clean_tokens:
-                return m
-            if m == "MR" and any(t in ("MRI", "MAGNETIC") or t.startswith("MR") for t in clean_tokens):
-                return m
-            if m == "CT" and any(t.startswith("CT") for t in clean_tokens):
-                return m
-
-        return "CT"
+        return detect_modality(*tokens)

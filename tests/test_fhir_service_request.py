@@ -190,7 +190,7 @@ def test_fhir_parser_rejects_unsupported_modality(fhir_parser, test_mwl_service)
 
     assert result["status"] == "rejected"
     assert len(result["rejections"]) == 1
-    assert "No template images available for modality 'PET'" in result["rejections"][0]["error"]
+    assert "No template images available for modality 'PT'" in result["rejections"][0]["error"]
 
     matched = test_mwl_service.find_entries(accession="ACC-PET-09")
     assert len(matched) == 0

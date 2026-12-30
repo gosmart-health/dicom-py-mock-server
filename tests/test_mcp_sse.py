@@ -177,7 +177,7 @@ async def test_every_listed_mcp_tool_runs(tmp_path, monkeypatch):
 async def test_mcp_generate_mwl_entry_reports_failure(monkeypatch):
     """When no entry can be generated, the tool returns a readable error."""
     monkeypatch.setattr(mcp_service.mwl_service, "add_entry", lambda custom=None: None)
-    response = await mcp_service.execute_tool("generate_mwl_entry", {"modality": "US", "sex": "M"})
+    response = await mcp_service.execute_tool("generate_mwl_entry", {"modality": "US", "sex": "F"})
     assert response["isError"] is True
     assert response["content"][0]["text"] == "Failed to generate MWL entry."
 

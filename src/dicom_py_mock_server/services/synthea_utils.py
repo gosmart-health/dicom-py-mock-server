@@ -55,7 +55,8 @@ class SyntheaUtils:
             synthea_output_folder: Path to the directory containing Synthea FHIR Bundle JSON files.
             patient_id_system: FHIR identifier system URI used to locate the primary patient ID
                 (defaults to the Massachusetts driver's license / Synthea identifier OID).
-            modalities: Optional list of DICOM modality codes to filter by (defaults to ``["CT", "US", "CR"]``).
+            modalities: Optional list of DICOM modality codes to filter by
+                (defaults to every modality with a template, or ``["CT", "US", "CR"]``).
             mwl_service: Optional ``MwlGeneratorService`` instance to register Patient-Study-Series records into.
         """
         self.synthea_output_folder = synthea_output_folder
@@ -73,7 +74,7 @@ class SyntheaUtils:
         self._patient_study_series_records: List[dict[str, Any]] = []
         self._study_accessions: dict[str, str] = {}
         self.__patient_bundles: List[FhirBundle] | None = None
-        self._modalities = modalities if modalities else ["CT", "US", "CR"]
+        self._requested_modalities = modalities
 
     @property
     def _patient_bundles(self) -> List[FhirBundle] | None:
@@ -92,6 +93,14 @@ class SyntheaUtils:
             self._study_accessions = {}
             if self.mwl_service is not None and hasattr(self.mwl_service, "_synthea_entries"):
                 self.mwl_service._synthea_entries.clear()
+
+    @property
+    def _modalities(self) -> List[str]:
+        """Modalities to load: those requested, otherwise every one that has a template."""
+        if self._requested_modalities:
+            return self._requested_modalities
+        templated = self.mwl_service.get_template_modalities() if self.mwl_service is not None else []
+        return templated or ["CT", "US", "CR"]
 
     @property
     def modalities(self) -> List[str]:

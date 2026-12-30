@@ -495,6 +495,14 @@ class McpService:
             },
         ]
 
+    def _refuse_order(self, order: dict[str, Any]) -> dict[str, Any] | None:
+        """Return an error result with the reason if an order cannot be scheduled."""
+        reason = self.mwl_service.order_error(order.get("modality"), order.get("sex") or order.get("gender"))
+        if not reason:
+            return None
+        logger.warning("mcp_order_rejected", reason=reason, accession=order.get("accession"))
+        return {"content": [{"type": "text", "text": reason}], "isError": True}
+
     async def execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Execute tool by name and return result formatted for MCP."""
         try:
@@ -601,6 +609,8 @@ class McpService:
                 # Map accession_number to accession for MWL generator
                 if "accession_number" in custom_dict:
                     custom_dict["accession"] = custom_dict["accession_number"]
+                if refusal := self._refuse_order(custom_dict):
+                    return refusal
                 record = self.mwl_service.add_entry(custom=custom_dict)
                 if not record:
                     return {
@@ -621,6 +631,8 @@ class McpService:
             elif name == "generate_mwl_entry":
                 request_model = MwlGenerateRequest.model_validate(arguments or {}) if arguments else None
                 custom_dict = request_model.model_dump(by_alias=True, exclude_none=True) if request_model else None
+                if custom_dict and custom_dict.get("modality") and (refusal := self._refuse_order(custom_dict)):
+                    return refusal
                 record = self.mwl_service.add_entry(custom=custom_dict)
                 if not record:
                     return {

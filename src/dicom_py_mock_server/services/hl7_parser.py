@@ -3,6 +3,8 @@
 from datetime import datetime
 from typing import Any
 
+from dicom_py_mock_server.services.modality import detect_modality
+
 
 class Hl7Message:
     """Represents a parsed HL7 v2 message."""
@@ -152,23 +154,9 @@ def extract_hl7_orm_fields(msg: Hl7Message) -> dict[str, Any]:
 
     if not modality:
         # Check if modality keyword is in OBR-4 or OBR-31
-        raw_words = f"{obr_4_text} {obr_31_reason}".upper().replace("^", " ").replace("/", " ").split()
-        clean_words = [w.strip(".,;:()") for w in raw_words]
-        for cand in ("PET", "PT", "CT", "MR", "US", "DX", "CR", "XA", "NM", "MG", "RF", "OT"):
-            if cand in clean_words:
-                modality = cand
-                break
-            if cand == "MR" and any(w in ("MRI", "MAGNETIC") or w.startswith("MR") for w in clean_words):
-                modality = "MR"
-                break
-            if cand == "CT" and any(w.startswith("CT") for w in clean_words):
-                modality = "CT"
-                break
+        modality = detect_modality(obr_4_text, obr_31_reason)
 
-    if not modality:
-        modality = "CT"
-
-    study_description = obr_4_text or obr_31_reason or f"{modality} Procedure"
+    study_description = obr_4_text or obr_31_reason or f"{modality or 'Imaging'} Procedure"
 
     # Physicians
     # Referring physician: PV1-8 or OBR-16 or ORC-12
