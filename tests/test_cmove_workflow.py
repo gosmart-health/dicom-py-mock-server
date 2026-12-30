@@ -177,6 +177,26 @@ def test_full_mwl_cfind_cmove_workflow():
         scp_service.stop()
 
 
+def test_cstore_reports_failure_when_save_fails(tmp_path, monkeypatch):
+    """A C-STORE that cannot be written to disk must not be reported to the sender as stored."""
+    from types import SimpleNamespace
+
+    from dicom_py_mock_server.models.dicom import RawImageGeneratorRequest
+    from dicom_py_mock_server.services.generator import DicomGeneratorService
+
+    ds = DicomGeneratorService().create_raw_dicom_file(RawImageGeneratorRequest(rows=16, columns=16))
+    event = SimpleNamespace(assoc=None, dataset=ds, file_meta=ds.file_meta)
+    scp_service = DicomScpService(ae_title="STORE_FAIL_SCP")
+
+    monkeypatch.setattr(config, "storage_dir", str(tmp_path / "ok"))
+    assert scp_service._handle_store(event) == 0x0000
+
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory")
+    monkeypatch.setattr(config, "storage_dir", str(blocker / "sub"))
+    assert scp_service._handle_store(event) == 0x0110
+
+
 def test_cstore_incoming_storage(tmp_path):
     """Test sending C-STORE to DICOM SCP saves the DICOM file to storage_dir."""
     from pathlib import Path

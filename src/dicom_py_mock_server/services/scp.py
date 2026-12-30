@@ -671,7 +671,8 @@ class DicomScpService:
             ds.save_as(file_path, enforce_file_format=True)
             logger.info("dicom_c_store_saved", path=str(file_path), sop_instance_uid=str(sop_uid))
         except Exception as exc:
-            logger.warning("dicom_c_store_save_failed", error=str(exc))
+            logger.error("dicom_c_store_save_failed", error=str(exc))
+            return 0x0110  # Processing failure
         return 0x0000  # Success
 
     def start(self, host: str = "0.0.0.0") -> ScpStatusResponse:

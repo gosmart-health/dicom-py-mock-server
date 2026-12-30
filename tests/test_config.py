@@ -118,6 +118,7 @@ def test_env_file_reading(tmp_path, monkeypatch):
     )
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(AppConfig.model_config, "env_file", ".env")
     cfg = AppConfig()
 
     assert cfg.scp_ae_title == "DOTENV_AE"

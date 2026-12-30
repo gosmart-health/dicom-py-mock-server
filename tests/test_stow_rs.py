@@ -273,6 +273,39 @@ def test_stow_invalid_uid_does_not_block_valid_instances(client):
     assert set(dicomweb_service._stow_datasets) == {good.SOPInstanceUID}
 
 
+@pytest.mark.parametrize("tail", [b"  ", b"\r\n", b"\n\n", b"\t\x0b", b"\x00\x00"])
+@pytest.mark.parametrize("eol", [b"\r\n", b"\n"])
+def test_stow_preserves_every_pixel_byte(client, tail, eol):
+    """Pixel data ending in bytes that look like whitespace must be stored unchanged."""
+    datasets = [create_test_dataset(sop_uid=f"1.2.3.4.5.6.7.1.{n}") for n in (1, 2)]
+    for ds in datasets:
+        ds.PixelData = ds.PixelData[: -len(tail)] + tail
+
+    body = b"".join(
+        b"--BB" + eol + b"Content-Type: application/dicom" + eol + eol + dataset_to_bytes(ds) + eol for ds in datasets
+    )
+    res = client.post(
+        "/dicomweb/studies",
+        content=body + b"--BB--" + eol,
+        headers={"Content-Type": 'multipart/related; type="application/dicom"; boundary=BB'},
+    )
+
+    assert res.status_code == 200
+    for ds in datasets:
+        stored = dicomweb_service._stow_datasets[ds.SOPInstanceUID]
+        assert stored.PixelData == ds.PixelData
+        path = dicomweb_service.received_dir / ds.StudyInstanceUID / ds.SeriesInstanceUID / f"{ds.SOPInstanceUID}.dcm"
+        assert pydicom.dcmread(path).PixelData == ds.PixelData
+
+
+def test_split_multipart_framing():
+    """Preamble, epilogue, padding, header-less parts and boundary look-alikes follow RFC 2046."""
+    split = dicomweb_service._split_multipart
+    body = b"preamble\r\n--B \t\r\nX: 1\r\n\r\none--B\r\n--BC\r\n\r\n--B\r\n\r\ntwo\r\n--B--\r\nepilogue"
+    assert split(body, b"B") == [b"one--B\r\n--BC\r\n", b"two"]
+    assert split(b"no delimiter here", b"B") == []
+
+
 def test_stow_cross_protocol_qido_and_wado_retrieval(client):
     """Verify received instances are queryable via QIDO-RS and retrievable via WADO-RS."""
     study_uid = "2.16.840.1.113883.3.9999"
