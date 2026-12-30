@@ -136,7 +136,7 @@ def test_push_hl7_rejection_with_unsupported_modality(test_hl7_server, test_mwl_
 
             assert exit_code == 1
             assert "MSA|AE|MSG-PET-99" in ack_text
-            assert "No template images available for modality 'PET'" in ack_text
+            assert "No template images available for modality 'PT'" in ack_text
         finally:
             await test_hl7_server.stop()
 

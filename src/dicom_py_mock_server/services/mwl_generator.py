@@ -20,6 +20,7 @@ from dicom_py_mock_server.models.template import TemplateSeriesDataset
 from dicom_py_mock_server.services.fhir_imaging_client import FhirPluginClient
 from dicom_py_mock_server.services.fhir_imaging_parser import FhirImagingParser
 from dicom_py_mock_server.services.generator import get_random_study_description
+from dicom_py_mock_server.services.modality import normalize_modality
 from dicom_py_mock_server.services.person_generator import PersonGenerator
 from dicom_py_mock_server.services.uid_generator import (
     generate_series_uid,
@@ -512,6 +513,35 @@ class MwlGeneratorService:
             return sorted(self.template_datasets_by_modality.keys())
         return sorted(self.template_modalities.keys())
 
+    def resolve_modality(self, modality: str | None) -> str:
+        """Return the DICOM code for a modality name, choosing DX or CR for plain radiography."""
+        return normalize_modality(modality, self.get_template_modalities())
+
+    def order_error(self, modality: str | None, sex: str | None = None) -> str | None:
+        """Explain why an order cannot be scheduled, or return None if it can.
+
+        Every order interface uses this check, so the same order gets the same answer from each.
+        """
+        available = ", ".join(self.get_template_modalities()) or "none"
+        code = self.resolve_modality(modality)
+        if not code:
+            return (
+                "Could not determine the modality. Send a modality code, or name the modality in the "
+                f"procedure description. Available: {available}."
+            )
+        if not self.has_modality_template(code):
+            return (
+                f"No template images available for modality '{code}'. Available: {available}. "
+                f"Use one of these, or add a {code} template series to the templates folder."
+            )
+        series = self.template_datasets_by_modality.get(code, [])
+        if sex and not any(self._is_us_gender_compatible(code, sex, s) for s in series or [None]):
+            return (
+                f"No {code} template is usable for a patient of sex '{sex}': the loaded templates are "
+                f"female only. Add a {code} template series for this sex, or check the patient's sex."
+            )
+        return None
+
     def get_template_datasets_by_modality(self, modality: str) -> list[TemplateSeriesDataset]:
         """Get in-memory loaded multi-slice template datasets for a specific modality."""
         mod_upper = modality.upper()
@@ -1002,7 +1032,12 @@ class MwlGeneratorService:
         # Determine modality or cycle round-robin across available template modalities
         incremented_modality_index = False
         if custom and "modality" in custom:
-            modality_val = str(custom["modality"]).strip().upper()
+            modality_val = self.resolve_modality(custom["modality"])
+            if self.get_template_modalities() and not self.has_modality_template(modality_val):
+                # Never stand in another modality's images for the one that was ordered
+                logger.warning("mwl_entry_rejected", reason=self.order_error(modality_val))
+                return None
+            custom = {**custom, "modality": modality_val}
         else:
             available_modalities = self.get_template_modalities()
             if available_modalities:
@@ -1015,6 +1050,10 @@ class MwlGeneratorService:
 
         incremented_template_index = False
         templates_for_mod = self.template_datasets_by_modality.get(modality_val, [])
+        sex = (custom.get("sex") or custom.get("gender")) if custom else None
+        if sex and enforce_us_gender:
+            usable = [s for s in templates_for_mod if self._is_us_gender_compatible(modality_val, sex, s)]
+            templates_for_mod = usable or templates_for_mod
         if template_series is not None:
             selected_template_series = template_series
         elif not templates_for_mod and self.template_datasets_by_modality:
@@ -1180,7 +1219,7 @@ class MwlGeneratorService:
             custom = dict(custom or {})
             if not (custom.get("studyUid") or custom.get("study_uid")):
                 custom["studyUid"] = previous["study_uid"]
-            if str(custom.get("modality") or previous["modality"]).strip().upper() == previous["modality"]:
+            if self.resolve_modality(custom.get("modality") or previous["modality"]) == previous["modality"]:
                 template_series = previous.get("template_series")
 
         entry_record = self.build_study_series_record(

@@ -189,9 +189,9 @@ def test_hl7_server_rejects_unsupported_modality(test_hl7_server, test_mwl_servi
     summary, ack = test_hl7_server.process_raw_message(SAMPLE_HL7_UNSUPPORTED_MODALITY_ORM)
 
     assert summary["status"] == "rejected"
-    assert "Rejected: No template images available for modality 'PET'" in summary["error"]
+    assert "Rejected: No template images available for modality 'PT'" in summary["error"]
     assert "MSA|AE|MSG-PET-003" in ack
-    assert "No template images available for modality 'PET'" in ack
+    assert "No template images available for modality 'PT'" in ack
 
     # Ensure it was NOT added to the MWL
     matched = test_mwl_service.find_entries(accession="ACC-PET-3344")

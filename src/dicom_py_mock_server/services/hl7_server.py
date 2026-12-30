@@ -141,16 +141,17 @@ class Hl7MllpServer:
             }, ack
 
         # Modality Validation: check if template images exist for the requested modality
-        requested_modality = fields.get("modality", "").upper()
-        if not self.mwl_service.has_modality_template(requested_modality):
+        requested_modality = self.mwl_service.resolve_modality(fields.get("modality", ""))
+        reason_text = self.mwl_service.order_error(requested_modality, fields["sex"])
+        if reason_text:
             self.messages_rejected += 1
-            rejection_text = f"Rejected: No template images available for modality '{requested_modality}'"
+            rejection_text = f"Rejected: {reason_text}"
             logger.warning(
-                "hl7_modality_rejected_no_template",
+                "hl7_order_rejected",
+                reason=reason_text,
                 modality=requested_modality,
                 patient_id=fields["patient_id"],
                 accession=fields["accession"],
-                available_modalities=self.mwl_service.get_template_modalities(),
             )
             ack = build_hl7_ack(
                 fields,
@@ -159,11 +160,7 @@ class Hl7MllpServer:
                 app_name=self.app_name,
                 facility=self.facility,
             )
-            return {
-                "status": "rejected",
-                "error": rejection_text,
-                "fields": fields,
-            }, ack
+            return {"status": "rejected", "error": rejection_text, "fields": fields}, ack
 
         # Create MWL entry with raw, unaltered demographics (no anonymization or _GSH suffix)
         custom_dict: dict[str, Any] = {

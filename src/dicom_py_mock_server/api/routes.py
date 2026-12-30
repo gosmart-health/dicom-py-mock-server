@@ -3,6 +3,7 @@
 from fastapi import APIRouter, HTTPException
 
 from dicom_py_mock_server.config import config
+from dicom_py_mock_server.logging_config import get_logger
 from dicom_py_mock_server.models.dicom import (
     AutoPushRequest,
     AutoPushResponse,
@@ -20,6 +21,8 @@ from dicom_py_mock_server.models.dicom import (
 from dicom_py_mock_server.services.generator import DicomGeneratorService
 from dicom_py_mock_server.services.mwl_generator import MwlGeneratorService
 from dicom_py_mock_server.services.scp import DicomScpService
+
+logger = get_logger(__name__)
 
 router = APIRouter()
 generator_service = DicomGeneratorService()
@@ -93,10 +96,20 @@ def list_mwl_entries():
     return mwl_service.list_entries()
 
 
+def _reject_unschedulable(order: dict) -> None:
+    """Answer 422 with the reason if an order cannot be scheduled."""
+    reason = mwl_service.order_error(order.get("modality"), order.get("sex") or order.get("gender"))
+    if reason:
+        logger.warning("order_rejected", reason=reason, accession=order.get("accession"))
+        raise HTTPException(status_code=422, detail=reason)
+
+
 @router.post("/api/v1/mwl/generate")
 def generate_mwl_entry(request: MwlGenerateRequest | None = None):
     """Manually generate a new MWL entry and add it to the active list."""
     custom_dict = request.model_dump(by_alias=True, exclude_none=True) if request else None
+    if custom_dict and custom_dict.get("modality"):
+        _reject_unschedulable(custom_dict)
     record = mwl_service.add_entry(custom=custom_dict)
     if not record:
         raise HTTPException(
@@ -119,6 +132,7 @@ def generate_scanning_order(request: ScanningOrderRequest):
     custom_dict = request.model_dump(by_alias=True, exclude_none=True)
     if "accession_number" in custom_dict:
         custom_dict["accession"] = custom_dict["accession_number"]
+    _reject_unschedulable(custom_dict)
     record = mwl_service.add_entry(custom=custom_dict)
     if not record:
         raise HTTPException(
