@@ -2,6 +2,7 @@
 
 import time
 
+import pytest
 from pydicom import Dataset
 from pynetdicom import AE, StoragePresentationContexts, build_role, evt
 from pynetdicom.sop_class import (
@@ -611,59 +612,42 @@ def test_cmove_and_push_preserve_original_template_transfer_syntax_cr_and_us():
         config.synthetic_mode = original_synthetic
 
 
-def _is_microdicom_available(host: str = "127.0.0.1", port: int = 11113) -> bool:
-    """Helper to check if a TCP port listener is active."""
-    import socket
-
-    s = socket.socket()
-    s.settimeout(0.5)
-    try:
-        return s.connect_ex((host, port)) == 0
-    except Exception:
-        return False
-    finally:
-        s.close()
+@pytest.fixture
+def viewer():
+    """A mock receiver that stands in for a DICOM viewer."""
+    scp = MockStorageScp(ae_title="MDICOM", port=11313)
+    scp.start()
+    yield scp
+    scp.stop()
 
 
-def test_microdicom_cstore_push_if_listening():
-    """Integration test helper: Push DICOM study to MicroDICOM instance at 127.0.0.1:11113 (AE: MDICOM) if active."""
-    import pytest
-
-    if not _is_microdicom_available():
-        pytest.skip("MicroDICOM Viewer is not available on 127.0.0.1:11113")
-
+def test_push_study_to_a_viewer(viewer):
+    """Push a DICOM study to a viewer (AE: MDICOM)."""
     mwl_service = MwlGeneratorService(config)
     scp_service = DicomScpService(ae_title="TEST_PUSH_SCP", port=11270, mwl_service=mwl_service)
 
-    try:
-        res = scp_service.push_study_to_destination(
-            target_ae_title="MDICOM",
-            target_host="127.0.0.1",
-            target_port=11113,
-            patient_id="MICRODICOM-PAT-01",
-            accession="ACC-MD-01",
-        )
-        if not res.get("success"):
-            pytest.skip(f"MicroDICOM Viewer did not accept push: {res.get('message')}")
-        assert res["instances_sent"] > 0
-    except Exception as exc:
-        pytest.skip(f"MicroDICOM push skipped due to connection error: {exc}")
+    res = scp_service.push_study_to_destination(
+        target_ae_title="MDICOM",
+        target_host="127.0.0.1",
+        target_port=viewer.port,
+        patient_id="MICRODICOM-PAT-01",
+        accession="ACC-MD-01",
+    )
+
+    assert res["success"] is True, res.get("message")
+    assert res["instances_sent"] == len(viewer.received_datasets) > 0
 
 
-def test_microdicom_send_jpeg2000_lossless_from_sample_ct_template():
+def test_send_jpeg2000_lossless_from_sample_ct_template(viewer):
     """Test loading templates/sample_ct, applying JPEG2000 Lossless generated image,
-    negotiating JPEG2000 Lossless transfer syntax, and sending directly to MicroDICOM Viewer at port 11113 (MDICOM).
+    negotiating JPEG2000 Lossless transfer syntax, and sending directly to a viewer (AE: MDICOM).
     """
-    import pytest
+    from pathlib import Path
+
     from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEG2000Lossless
     from pynetdicom.presentation import build_context
 
     from dicom_py_mock_server.services.generator import DicomGeneratorService
-
-    if not _is_microdicom_available():
-        pytest.skip("MicroDICOM Viewer is not available on 127.0.0.1:11113")
-
-    from pathlib import Path
 
     template_path = sorted(Path("templates/sample_ct").glob("*.dcm"))[0]
 
@@ -687,26 +671,24 @@ def test_microdicom_send_jpeg2000_lossless_from_sample_ct_template():
     assert ds.Rows == 512
     assert ds.Columns == 512
 
-    try:
-        # 2. Associate with MicroDICOM proposing prioritized JPEG2000 Lossless presentation context
-        ae = AE(ae_title="GOSMART_SCP")
-        cx = build_context(CTImageStorage, [JPEG2000Lossless, ExplicitVRLittleEndian, ImplicitVRLittleEndian])
-        assoc = ae.associate("127.0.0.1", 11113, contexts=[cx], ae_title="MDICOM")
-        if not assoc.is_established:
-            pytest.skip("MicroDICOM Viewer association could not be established on 127.0.0.1:11113")
+    # 2. Associate proposing prioritized JPEG2000 Lossless presentation context
+    ae = AE(ae_title="GOSMART_SCP")
+    cx = build_context(CTImageStorage, [JPEG2000Lossless, ExplicitVRLittleEndian, ImplicitVRLittleEndian])
+    assoc = ae.associate("127.0.0.1", viewer.port, contexts=[cx], ae_title="MDICOM")
+    assert assoc.is_established
 
-        # Verify accepted transfer syntax is JPEG2000 Lossless
-        matching_cx = [c for c in assoc.accepted_contexts if c.abstract_syntax == CTImageStorage]
-        assert len(matching_cx) > 0
-        accepted_ts = matching_cx[0].transfer_syntax[0]
-        assert accepted_ts == JPEG2000Lossless
+    # Verify accepted transfer syntax is JPEG2000 Lossless
+    matching_cx = [c for c in assoc.accepted_contexts if c.abstract_syntax == CTImageStorage]
+    assert matching_cx[0].transfer_syntax[0] == JPEG2000Lossless
 
-        # Send C-STORE request
-        status = assoc.send_c_store(ds)
-        assert status and status.Status in (0x0000, 0xB000, 0xB006, 0xB007)
-        assoc.release()
-    except Exception as exc:
-        pytest.skip(f"MicroDICOM C-STORE communication interrupted: {exc}")
+    # Send C-STORE request
+    status = assoc.send_c_store(ds)
+    assoc.release()
+
+    assert status.Status == 0x0000
+    (received,) = viewer.received_datasets
+    assert received.file_meta.TransferSyntaxUID == JPEG2000Lossless
+    assert received.SOPInstanceUID == ds.SOPInstanceUID
 
 
 def test_cstore_push_jpeg_8bit_monochrome2():
