@@ -357,6 +357,8 @@ The server runs a built-in, zero-dependency `asyncio` TCP socket listener runnin
 - **Modality Validation**: Checks requested modality against available template images (`templates/sample_ct`, `templates/sample_mr`). Orders requesting unsupported modalities are rejected with an MLLP `ACK^O01` containing `MSA|AE|<MsgID>|Rejected: No template images available for modality '<MOD>'`.
 - **Order Cancellation**: Messages with `ORC-1` set to `CA`, `OC`, or `DC` automatically locate and remove matching MWL entries.
 - **Accepted Messages**: `ORM^O01`, `OMG^O19`, and `OMI^O23` with `ORC-1` set to `NW`, `SN`, `XO`, `CA`, `OC`, or `DC`. An empty `ORC-1` means a new order. Other messages are rejected with `AR` and do not change the worklist.
+- **Resent and Changed Orders**: An order with the accession number of an active entry updates that entry instead of adding one, whether it arrives by HL7, FHIR, Synthea, REST, or MCP. The entry keeps its Study Instance UID, and its images unless the modality changes. Studies with several series are matched series by series.
+- **FHIR Order Status**: Only `ServiceRequest` resources with status `active` (or no status) are scheduled. `revoked`, `entered-in-error`, `on-hold`, and `completed` remove the order from the worklist. `draft` and `unknown` are ignored. Orders that were not scheduled are listed under `skipped` in the response.
 - **Downstream Retrieval**: Once an order is ingested into MWL, requesting the study via DICOM C-MOVE (`movescu`), C-GET (`getscu`), or DICOMweb WADO-RS dynamically synthesizes instances carrying the order's exact demographics.
 
 ### HL7 Message Pusher CLI Utility (`push_hl7`)

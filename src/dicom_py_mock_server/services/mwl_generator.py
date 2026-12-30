@@ -991,8 +991,12 @@ class MwlGeneratorService:
         custom: dict[str, Any] | None = None,
         scheduled_at: datetime | None = None,
         enforce_us_gender: bool = True,
+        template_series: Any | None = None,
     ) -> dict[str, Any] | None:
-        """Build a complete study/series entry record dictionary without mutating _entries."""
+        """Build a complete study/series entry record dictionary without mutating _entries.
+
+        `template_series` keeps a given template instead of taking the next one in turn.
+        """
         now = datetime.now()
 
         # Determine modality or cycle round-robin across available template modalities
@@ -1011,7 +1015,9 @@ class MwlGeneratorService:
 
         incremented_template_index = False
         templates_for_mod = self.template_datasets_by_modality.get(modality_val, [])
-        if not templates_for_mod and self.template_datasets_by_modality:
+        if template_series is not None:
+            selected_template_series = template_series
+        elif not templates_for_mod and self.template_datasets_by_modality:
             all_templates = [ts for sub in self.template_datasets_by_modality.values() for ts in sub]
             selected_template_series = all_templates[0] if all_templates else None
         elif templates_for_mod:
@@ -1136,23 +1142,79 @@ class MwlGeneratorService:
             self.register_synthea_entry(record)
         return record
 
+    def _find_ordered_entries(self, custom: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Return the active entries that a new order with these details replaces.
+
+        An order is identified by its accession number. A study with several series shares one,
+        so details that name a series match only that series.
+        """
+        if not custom:
+            return []
+        accession = str(
+            custom.get("accession_number") or custom.get("accessionNumber") or custom.get("accession") or ""
+        ).strip()
+        if not accession:
+            return []
+
+        matches = [e for e in self._entries if str(e.get("accession", "")).strip() == accession]
+        series_uid = custom.get("series_uid") or custom.get("seriesUid")
+        series_number = custom.get("series_number") or custom.get("seriesNumber")
+        if series_uid:
+            return [e for e in matches if e.get("series_uid") == str(series_uid)]
+        if series_number:
+            return [e for e in matches if e.get("series_number") == int(series_number)]
+        return matches
+
     def add_entry(
         self, custom: dict[str, Any] | None = None, scheduled_at: datetime | None = None
     ) -> dict[str, Any] | None:
-        """Generate and add a new MWL entry to the active MWL list."""
+        """Add an order to the active MWL list, or update the entry with the same accession number.
+
+        An updated entry keeps its study and series UIDs, and its images unless the modality changes.
+        """
         now = datetime.now()
+        replaced = self._find_ordered_entries(custom)
+        template_series = None
+        if replaced:
+            previous = replaced[0]
+            custom = dict(custom or {})
+            if not (custom.get("studyUid") or custom.get("study_uid")):
+                custom["studyUid"] = previous["study_uid"]
+            if str(custom.get("modality") or previous["modality"]).strip().upper() == previous["modality"]:
+                template_series = previous.get("template_series")
+
         entry_record = self.build_study_series_record(
             custom=custom,
             scheduled_at=scheduled_at,
             enforce_us_gender=True,
+            template_series=template_series,
         )
         if entry_record is None:
             return None
 
-        self._entries.append(entry_record)
+        if replaced:
+            previous = replaced[0]
+            if entry_record["study_uid"] == previous["study_uid"]:
+                if not (custom.get("series_uid") or custom.get("seriesUid")):
+                    entry_record["series_uid"] = previous["series_uid"]
+            if template_series is not None:
+                if not (custom.get("series_number") or custom.get("seriesNumber")):
+                    entry_record["series_number"] = previous["series_number"]
+                if not (custom.get("num_instances") or custom.get("numInstances")):
+                    entry_record["num_instances"] = previous["num_instances"]
+            position = next(i for i, e in enumerate(self._entries) if e is previous)
+            stale = {id(e) for e in replaced}
+            stale_keys = {(e.get("study_uid"), e.get("series_uid")) for e in replaced}
+            self._entries[:] = [e for e in self._entries if id(e) not in stale]
+            self._entries.insert(position, entry_record)
+            self._synthea_entries[:] = [
+                e for e in self._synthea_entries if (e.get("study_uid"), e.get("series_uid")) not in stale_keys
+            ]
+        else:
+            self._entries.append(entry_record)
         self.purge_expired_entries(now)
         logger.info(
-            "added_mwl_entry",
+            "updated_mwl_entry" if replaced else "added_mwl_entry",
             patient_id=entry_record["patient_id"],
             accession=entry_record["accession"],
             modality=entry_record["modality"],
