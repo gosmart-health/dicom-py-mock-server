@@ -18,9 +18,11 @@ from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian, JPEGBaseline8Bit
 
 from dicom_py_mock_server.config import config
+from dicom_py_mock_server.services import qido
 from dicom_py_mock_server.services.generator import (
     TRANSFER_SYNTAX_MAP,
     DicomGeneratorService,
+    find_transfer_syntax,
     resolve_transfer_syntax,
     split_frames,
 )
@@ -38,6 +40,15 @@ def _is_safe_uid(uid: str) -> bool:
 
 # File name prefix that marks files in storage_dir as received by C-STORE
 CSTORE_FILE_PREFIX = "stored_"
+
+
+class DicomWebError(Exception):
+    """A request that cannot be fulfilled as asked."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
 
 
 class _CachedStudy(NamedTuple):
@@ -196,6 +207,14 @@ class DicomWebService:
         return [t for t in tokens if t and t != "*"]
 
     @staticmethod
+    def _first_supported(candidates: list[str]) -> str:
+        """Return the first supported transfer syntax, or refuse the request if there is none."""
+        for candidate in candidates:
+            if find_transfer_syntax(candidate):
+                return candidate
+        raise DicomWebError(406, f"Unsupported transfer syntax: {', '.join(candidates)}")
+
+    @staticmethod
     def parse_transfer_syntax_header(
         accept_header: str | None = None,
         query_param: str | None = None,
@@ -208,35 +227,21 @@ class DicomWebService:
         as well as lists of acceptable syntaxes.
         """
         resolved: str | None = None
-        if direct_header and str(direct_header).strip():
-            candidates = DicomWebService._extract_candidates_from_list(str(direct_header))
-            for cand in candidates:
-                if cand in TRANSFER_SYNTAX_MAP or cand.upper() in TRANSFER_SYNTAX_MAP:
-                    resolved = cand
-                    break
-            if not resolved and candidates:
-                resolved = candidates[0]
-
-        if not resolved and query_param and str(query_param).strip():
-            candidates = DicomWebService._extract_candidates_from_list(str(query_param))
-            for cand in candidates:
-                if cand in TRANSFER_SYNTAX_MAP or cand.upper() in TRANSFER_SYNTAX_MAP:
-                    resolved = cand
-                    break
-            if not resolved and candidates:
-                resolved = candidates[0]
+        for explicit in (direct_header, query_param):
+            candidates = DicomWebService._extract_candidates_from_list(str(explicit or ""))
+            if candidates:
+                resolved = DicomWebService._first_supported(candidates)
+                break
 
         if not resolved and accept_header:
             # 1. Look for transfer-syntax parameter(s), supporting both semicolon and comma delimiters
             ts_matches = re.finditer(r'transfer-syntax\s*=\s*(?:"([^"]+)"|([^\s;,]+))', accept_header, re.IGNORECASE)
-            for m in ts_matches:
-                raw_ts = m.group(1) if m.group(1) is not None else m.group(2)
-                for ts_token in DicomWebService._extract_candidates_from_list(raw_ts):
-                    if ts_token:
-                        resolved = ts_token
-                        break
-                if resolved:
-                    break
+            raw_values = [m.group(1) if m.group(1) is not None else m.group(2) for m in ts_matches]
+            candidates = [t for raw in raw_values for t in DicomWebService._extract_candidates_from_list(raw)]
+            # "*" means that any transfer syntax is acceptable
+            any_accepted = any("*" in raw for raw in raw_values)
+            if candidates and not (any_accepted and not any(find_transfer_syntax(c) for c in candidates)):
+                resolved = DicomWebService._first_supported(candidates)
 
             # 2. Check for type parameter(s) (e.g. image/jpeg, image/jp2, image/rle, application/octet-stream)
             if not resolved:
@@ -316,51 +321,8 @@ class DicomWebService:
                 seen_study_uids.add(study_uid)
                 study_datasets.append(ds)
 
-        # Apply filtering
-        patient_id = query_params.get("PatientID") or query_params.get("patientID") or query_params.get("patient_id")
-        patient_name = (
-            query_params.get("PatientName") or query_params.get("patientName") or query_params.get("patient_name")
-        )
-        accession = (
-            query_params.get("AccessionNumber") or query_params.get("accessionNumber") or query_params.get("accession")
-        )
-        study_uid_q = (
-            query_params.get("StudyInstanceUID")
-            or query_params.get("studyInstanceUID")
-            or query_params.get("study_uid")
-        )
-        study_date = query_params.get("StudyDate") or query_params.get("studyDate") or query_params.get("study_date")
-        modalities = (
-            query_params.get("ModalitiesInStudy") or query_params.get("modality") or query_params.get("Modality")
-        )
-        study_desc = (
-            query_params.get("StudyDescription")
-            or query_params.get("studyDescription")
-            or query_params.get("study_desc")
-        )
-
-        matched: list[Dataset] = []
-        for ds in study_datasets:
-            if patient_id and not self._matches_filter(getattr(ds, "PatientID", None), patient_id):
-                continue
-            if patient_name and not self._matches_filter(getattr(ds, "PatientName", None), patient_name):
-                continue
-            if accession and not self._matches_filter(getattr(ds, "AccessionNumber", None), accession):
-                continue
-            if study_uid_q and not self._matches_filter(getattr(ds, "StudyInstanceUID", None), study_uid_q):
-                continue
-            if study_date and not MwlGeneratorService._matches_date_filter(getattr(ds, "StudyDate", None), study_date):
-                continue
-            if study_desc and not self._matches_filter(getattr(ds, "StudyDescription", None), study_desc):
-                continue
-            if modalities:
-                ds_mod = getattr(ds, "ModalitiesInStudy", None) or getattr(ds, "Modality", None)
-                if isinstance(ds_mod, (list, tuple)) or hasattr(ds_mod, "__iter__") and not isinstance(ds_mod, str):
-                    if not any(self._matches_filter(m, modalities) for m in ds_mod):
-                        continue
-                elif not self._matches_filter(ds_mod, modalities):
-                    continue
-            matched.append(ds)
+        matching, _ = qido.parse_query(query_params, "study")
+        matched = [ds for ds in study_datasets if qido.matches(ds, matching)]
 
         # Apply offset and limit (supporting standard limit and variations like ?limit-100)
         offset = int(query_params.get("offset", 0) or 0)
@@ -414,6 +376,7 @@ class DicomWebService:
             if "NumberOfStudyRelatedInstances" in ds:
                 out_ds.NumberOfStudyRelatedInstances = ds.NumberOfStudyRelatedInstances
 
+            qido.add_included_fields(out_ds, ds, query_params)
             result.append(out_ds.to_json_dict(suppress_invalid_tags=True))
 
         return result
@@ -447,38 +410,8 @@ class DicomWebService:
                 seen_series_uids.add(s_uid)
                 series_datasets.append(ds)
 
-        # Apply filtering
-        modality = query_params.get("Modality") or query_params.get("modality")
-        series_uid_q = query_params.get("SeriesInstanceUID") or query_params.get("seriesInstanceUID")
-        study_uid_q = (
-            query_params.get("StudyInstanceUID")
-            or query_params.get("studyInstanceUID")
-            or query_params.get("study_uid")
-        )
-        patient_id_q = query_params.get("PatientID") or query_params.get("patientID") or query_params.get("patient_id")
-        patient_name_q = (
-            query_params.get("PatientName") or query_params.get("patientName") or query_params.get("patient_name")
-        )
-        series_desc = query_params.get("SeriesDescription") or query_params.get("seriesDescription")
-        series_num = query_params.get("SeriesNumber") or query_params.get("seriesNumber")
-
-        matched: list[Dataset] = []
-        for ds in series_datasets:
-            if modality and not self._matches_filter(getattr(ds, "Modality", None), modality):
-                continue
-            if series_uid_q and not self._matches_filter(getattr(ds, "SeriesInstanceUID", None), series_uid_q):
-                continue
-            if study_uid_q and not self._matches_filter(getattr(ds, "StudyInstanceUID", None), study_uid_q):
-                continue
-            if patient_id_q and not self._matches_filter(getattr(ds, "PatientID", None), patient_id_q):
-                continue
-            if patient_name_q and not self._matches_filter(getattr(ds, "PatientName", None), patient_name_q):
-                continue
-            if series_desc and not self._matches_filter(getattr(ds, "SeriesDescription", None), series_desc):
-                continue
-            if series_num and not self._matches_filter(getattr(ds, "SeriesNumber", None), series_num):
-                continue
-            matched.append(ds)
+        matching, _ = qido.parse_query(query_params, "series")
+        matched = [ds for ds in series_datasets if qido.matches(ds, matching)]
 
         # Apply offset and limit
         offset = int(query_params.get("offset", 0) or 0)
@@ -488,28 +421,6 @@ class DicomWebService:
             matched = matched[offset : offset + limit]
         elif offset > 0:
             matched = matched[offset:]
-
-        inc_param = (
-            query_params.get("includefield") or query_params.get("includeField") or query_params.get("includefields")
-        )
-        req_fields: set[str] = set()
-        include_all = False
-        if inc_param:
-            if isinstance(inc_param, str):
-                raw_tokens = [t.strip() for t in inc_param.split(",") if t.strip()]
-            elif isinstance(inc_param, (list, tuple)):
-                raw_tokens = []
-                for item in inc_param:
-                    raw_tokens.extend([t.strip() for t in str(item).split(",") if t.strip()])
-            else:
-                raw_tokens = []
-
-            for tok in raw_tokens:
-                if tok.lower() == "all":
-                    include_all = True
-                    break
-                clean_tok = tok.replace(",", "").replace(":", "")
-                req_fields.add(clean_tok.lower())
 
         result = []
         for ds in matched:
@@ -558,18 +469,7 @@ class DicomWebService:
                 elif "StudyTime" in ds and ds.StudyTime:
                     out_ds.PresentationCreationTime = ds.StudyTime
 
-            # If includefield is specified, also copy any additional requested fields present in ds
-            if include_all or req_fields:
-                for elem in ds:
-                    tag_hex = f"{elem.tag.group:04x}{elem.tag.element:04x}".lower()
-                    tag_keyword = elem.keyword.lower() if hasattr(elem, "keyword") else ""
-                    if include_all or tag_hex in req_fields or (tag_keyword and tag_keyword in req_fields):
-                        if (
-                            hasattr(elem, "keyword")
-                            and elem.keyword
-                            and elem.keyword not in ("PixelData", "OverlayData")
-                        ):
-                            setattr(out_ds, elem.keyword, elem.value)
+            qido.add_included_fields(out_ds, ds, query_params)
 
             result.append(out_ds.to_json_dict(suppress_invalid_tags=True))
 
@@ -607,23 +507,8 @@ class DicomWebService:
                 seen_sop_uids.add(sop_uid)
                 instance_datasets.append(ds)
 
-        # Apply filtering
-        sop_uid_q = query_params.get("SOPInstanceUID") or query_params.get("sopInstanceUID")
-        sop_class_q = query_params.get("SOPClassUID") or query_params.get("sopClassUID")
-        inst_num = query_params.get("InstanceNumber") or query_params.get("instanceNumber")
-        modality_q = query_params.get("Modality") or query_params.get("modality")
-
-        matched: list[Dataset] = []
-        for ds in instance_datasets:
-            if sop_uid_q and not self._matches_filter(getattr(ds, "SOPInstanceUID", None), sop_uid_q):
-                continue
-            if sop_class_q and not self._matches_filter(getattr(ds, "SOPClassUID", None), sop_class_q):
-                continue
-            if inst_num and not self._matches_filter(getattr(ds, "InstanceNumber", None), inst_num):
-                continue
-            if modality_q and not self._matches_filter(getattr(ds, "Modality", None), modality_q):
-                continue
-            matched.append(ds)
+        matching, _ = qido.parse_query(query_params, "instance")
+        matched = [ds for ds in instance_datasets if qido.matches(ds, matching)]
 
         # Apply offset and limit
         offset = int(query_params.get("offset", 0) or 0)
@@ -669,6 +554,7 @@ class DicomWebService:
             ):
                 if tag in ds:
                     setattr(out_ds, tag, getattr(ds, tag))
+            qido.add_included_fields(out_ds, ds, query_params)
 
             result.append(out_ds.to_json_dict(suppress_invalid_tags=True))
 
@@ -945,6 +831,14 @@ class DicomWebService:
 
         return payload, content_type
 
+    @staticmethod
+    def _pixel_array(dataset: Dataset) -> np.ndarray:
+        """Decode the pixel data, refusing the request if that is not possible."""
+        try:
+            return dataset.pixel_array
+        except Exception as exc:
+            raise DicomWebError(500, f"Pixel data could not be decoded: {exc}") from exc
+
     def render_instance(
         self,
         dataset: Dataset,
@@ -957,17 +851,17 @@ class DicomWebService:
         if not has_pixel_data:
             raise ValueError("Dataset contains no pixel data to render")
 
-        try:
-            arr = dataset.pixel_array
-        except Exception:
-            # Fallback if pixel_array extraction fails
-            rows = getattr(dataset, "Rows", 512)
-            cols = getattr(dataset, "Columns", 512)
-            arr = np.zeros((rows, cols), dtype=np.uint8)
+        fmt = image_format.upper()
+        if fmt not in ("JPG", "JPEG", "PNG"):
+            raise DicomWebError(406, f"Unsupported image format '{image_format}': use JPEG or PNG")
+
+        arr = self._pixel_array(dataset)
 
         is_color = getattr(dataset, "SamplesPerPixel", 1) == 3 and arr.shape[-1] == 3
         frames = split_frames(arr, 3 if is_color else 1)
-        arr = frames[max(0, min(frame - 1, len(frames) - 1))]
+        if not 1 <= frame <= len(frames):
+            raise DicomWebError(404, f"Frame {frame} not found: the instance has {len(frames)} frame(s)")
+        arr = frames[frame - 1]
 
         # Normalize pixel values to 0-255 uint8. Stretching 8-bit color would change the colors.
         arr_min = float(arr.min())
@@ -984,7 +878,6 @@ class DicomWebService:
             img = img.convert("L")
 
         buf = io.BytesIO()
-        fmt = image_format.upper()
         if fmt in ("JPG", "JPEG"):
             img = img.convert("RGB")
             img.save(buf, format="JPEG", quality=quality)
@@ -1025,6 +918,11 @@ class DicomWebService:
         if not has_pixel_data:
             return [], "application/octet-stream"
 
+        frame_count = int(getattr(dataset, "NumberOfFrames", 1) or 1)
+        missing = [n for n in frame_numbers if not 1 <= n <= frame_count]
+        if missing:
+            raise DicomWebError(404, f"Frames {missing} not found: the instance has {frame_count} frame(s)")
+
         current_ts = getattr(getattr(dataset, "file_meta", None), "TransferSyntaxUID", None)
         if requested_transfer_syntax:
             target_uid = resolve_transfer_syntax(requested_transfer_syntax)
@@ -1056,11 +954,7 @@ class DicomWebService:
                 logger.warning("direct_encapsulated_frame_extraction_failed", error=str(exc))
 
         frames: list[bytes] = []
-        try:
-            arr = dataset.pixel_array
-        except Exception as exc:
-            logger.warning("failed_to_extract_pixel_array_for_frames", error=str(exc))
-            return [], "application/octet-stream"
+        arr = self._pixel_array(dataset)
 
         frame_arrays: list[np.ndarray] = []
         if arr.ndim == 2:
@@ -1131,9 +1025,7 @@ class DicomWebService:
                     enc_frame = next(generate_frames(temp_ds.PixelData))
                     frames.append(enc_frame)
                 except Exception as exc:
-                    logger.warning("j2k_frame_compression_failed_falling_back_to_raw", error=str(exc))
-                    frames.append(f_arr.tobytes())
-                    media_type = "application/octet-stream"
+                    raise DicomWebError(406, f"Frame could not be encoded as JPEG 2000: {exc}") from exc
         elif target_uid == RLELossless:
             for f_arr in frame_arrays:
                 is_16bit = f_arr.itemsize == 2 or f_arr.dtype in (np.int16, np.uint16)
@@ -1160,9 +1052,7 @@ class DicomWebService:
                     enc_frame = next(generate_frames(temp_ds.PixelData))
                     frames.append(enc_frame)
                 except Exception as exc:
-                    logger.warning("rle_frame_compression_failed_falling_back_to_raw", error=str(exc))
-                    frames.append(f_arr.tobytes())
-                    media_type = "application/octet-stream"
+                    raise DicomWebError(406, f"Frame could not be encoded as RLE: {exc}") from exc
         else:
             media_type = "application/octet-stream"
             for f_arr in frame_arrays:

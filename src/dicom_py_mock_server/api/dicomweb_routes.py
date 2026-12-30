@@ -1,6 +1,7 @@
 """FastAPI routes for DICOMweb QIDO-RS, WADO-RS, and WADO-URI services."""
 
 import io
+from urllib.parse import quote
 
 import structlog
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
@@ -8,7 +9,8 @@ from fastapi.responses import JSONResponse
 
 from dicom_py_mock_server.api.routes import generator_service, mwl_service, scp_service
 from dicom_py_mock_server.config import config
-from dicom_py_mock_server.services.dicomweb import DicomWebService
+from dicom_py_mock_server.services import qido
+from dicom_py_mock_server.services.dicomweb import DicomWebError, DicomWebService
 from dicom_py_mock_server.services.generator import DicomGeneratorService
 
 logger = structlog.get_logger(__name__)
@@ -34,6 +36,34 @@ def get_dicomweb_service() -> DicomWebService:
 # ---------------------------------------------------------------------------
 
 
+def _image_format(requested: str | None, accept: str | None) -> str:
+    """Choose the rendered image format from the `format` parameter, then the Accept header."""
+    if requested:
+        return requested
+    types = [t.split(";")[0].strip().lower() for t in (accept or "").split(",") if t.strip()]
+    if not types or {"image/jpeg", "image/jpg", "image/*", "*/*"} & set(types):
+        return "JPEG"
+    if "image/png" in types:
+        return "PNG"
+    raise DicomWebError(406, f"Cannot render as {accept}: use image/jpeg or image/png")
+
+
+def _query_params(request: Request) -> dict[str, str]:
+    """Return the query parameters, joining repeated ones into a list."""
+    return {name: ",".join(request.query_params.getlist(name)) for name in request.query_params}
+
+
+def _search_response(results: list, params: dict[str, str], level: str) -> JSONResponse:
+    """Build a QIDO-RS response, warning about query parameters that were ignored."""
+    headers = {}
+    _, ignored = qido.parse_query(params, level)
+    if ignored:
+        names = ", ".join(quote(name) for name in ignored)
+        logger.warning("qido_unsupported_parameters_ignored", level=level, parameters=ignored)
+        headers["Warning"] = f'299 {config.app_name.replace(" ", "-")} "Unsupported query parameters ignored: {names}"'
+    return JSONResponse(content=results, media_type="application/dicom+json", headers=headers)
+
+
 @dicomweb_router.get("/studies", response_class=JSONResponse)
 @dicomweb_router.get("/api/v1/dicomweb/studies", response_class=JSONResponse)
 @dicomweb_router.get("/dicomweb/studies", response_class=JSONResponse)
@@ -50,9 +80,9 @@ def qido_search_studies(
     offset: int = Query(0, ge=0),
 ):
     """QIDO-RS: Search for studies matching query parameters and return standard DICOM JSON."""
-    params = dict(request.query_params)
+    params = _query_params(request)
     results = dicomweb_service.search_studies(params)
-    return JSONResponse(content=results, media_type="application/dicom+json")
+    return _search_response(results, params, "study")
 
 
 @dicomweb_router.get("/studies/{study_instance_uid}/series", response_class=JSONResponse)
@@ -69,16 +99,9 @@ def qido_search_study_series(
     offset: int = Query(0, ge=0),
 ):
     """QIDO-RS: Search for series within a specified study and return standard DICOM JSON."""
-    params = dict(request.query_params)
-    inc_fields = (
-        request.query_params.getlist("includefield")
-        + request.query_params.getlist("includeField")
-        + request.query_params.getlist("includefields")
-    )
-    if inc_fields:
-        params["includefield"] = inc_fields
+    params = _query_params(request)
     results = dicomweb_service.search_series(study_instance_uid, params)
-    return JSONResponse(content=results, media_type="application/dicom+json")
+    return _search_response(results, params, "series")
 
 
 @dicomweb_router.get("/series", response_class=JSONResponse)
@@ -94,16 +117,9 @@ def qido_search_series(
     offset: int = Query(0, ge=0),
 ):
     """QIDO-RS: Search for series across all studies and return standard DICOM JSON."""
-    params = dict(request.query_params)
-    inc_fields = (
-        request.query_params.getlist("includefield")
-        + request.query_params.getlist("includeField")
-        + request.query_params.getlist("includefields")
-    )
-    if inc_fields:
-        params["includefield"] = inc_fields
+    params = _query_params(request)
     results = dicomweb_service.search_series(None, params)
-    return JSONResponse(content=results, media_type="application/dicom+json")
+    return _search_response(results, params, "series")
 
 
 @dicomweb_router.get(
@@ -126,9 +142,9 @@ def qido_search_series_instances(
     offset: int = Query(0, ge=0),
 ):
     """QIDO-RS: Search for instances within a specified study and series."""
-    params = dict(request.query_params)
+    params = _query_params(request)
     results = dicomweb_service.search_instances(study_instance_uid, series_instance_uid, params)
-    return JSONResponse(content=results, media_type="application/dicom+json")
+    return _search_response(results, params, "instance")
 
 
 @dicomweb_router.get("/studies/{study_instance_uid}/instances", response_class=JSONResponse)
@@ -144,9 +160,9 @@ def qido_search_study_instances(
     offset: int = Query(0, ge=0),
 ):
     """QIDO-RS: Search for instances within a specified study across series."""
-    params = dict(request.query_params)
+    params = _query_params(request)
     results = dicomweb_service.search_instances(study_instance_uid, None, params)
-    return JSONResponse(content=results, media_type="application/dicom+json")
+    return _search_response(results, params, "instance")
 
 
 @dicomweb_router.get("/instances", response_class=JSONResponse)
@@ -161,9 +177,9 @@ def qido_search_all_instances(
     offset: int = Query(0, ge=0),
 ):
     """QIDO-RS: Search for instances across all studies and series."""
-    params = dict(request.query_params)
+    params = _query_params(request)
     results = dicomweb_service.search_instances(None, None, params)
-    return JSONResponse(content=results, media_type="application/dicom+json")
+    return _search_response(results, params, "instance")
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +432,8 @@ def wado_retrieve_rendered(
     series_instance_uid: str,
     sop_instance_uid: str,
     frame: int = Query(1, ge=1),
-    format: str = Query("JPEG", alias="format"),
+    format: str | None = Query(None, alias="format"),
+    accept: str | None = Header(None),
     quality: int = Query(85, ge=1, le=100),
 ):
     """WADO-RS: Render instance pixel data to JPEG or PNG image."""
@@ -428,7 +445,9 @@ def wado_retrieve_rendered(
     if not has_pixel_data:
         raise HTTPException(status_code=400, detail="Instance does not contain pixel data to render")
 
-    img_bytes, media_type = dicomweb_service.render_instance(dataset, frame=frame, image_format=format, quality=quality)
+    img_bytes, media_type = dicomweb_service.render_instance(
+        dataset, frame=frame, image_format=_image_format(format, accept), quality=quality
+    )
     return Response(content=img_bytes, media_type=media_type)
 
 
@@ -458,6 +477,8 @@ def wado_retrieve_frames(
         frames = [int(f.strip()) for f in frame_list.split(",") if f.strip()]
     except ValueError:
         raise HTTPException(status_code=400, detail=f"Invalid frame list '{frame_list}'")
+    if not frames:
+        raise HTTPException(status_code=400, detail="Empty frame list")
 
     req_ts = dicomweb_service.parse_transfer_syntax_header(
         accept_header=accept,
@@ -512,7 +533,8 @@ def wado_retrieve_frame_rendered(
     series_instance_uid: str,
     sop_instance_uid: str,
     frame_number: int,
-    format: str = Query("JPEG", alias="format"),
+    format: str | None = Query(None, alias="format"),
+    accept: str | None = Header(None),
     quality: int = Query(85, ge=1, le=100),
 ):
     """WADO-RS: Render specific frame pixel data to JPEG or PNG image."""
@@ -525,7 +547,7 @@ def wado_retrieve_frame_rendered(
         raise HTTPException(status_code=400, detail="Instance does not contain pixel data to render")
 
     img_bytes, media_type = dicomweb_service.render_instance(
-        dataset, frame=frame_number, image_format=format, quality=quality
+        dataset, frame=frame_number, image_format=_image_format(format, accept), quality=quality
     )
     return Response(content=img_bytes, media_type=media_type)
 
@@ -556,7 +578,13 @@ def wado_uri_retrieve(
     if not dataset:
         raise HTTPException(status_code=404, detail="Requested DICOM object not found")
 
-    if content_type.lower() in ("image/jpeg", "image/png"):
+    requested_types = [t.split(";")[0].strip().lower() for t in content_type.split(",")]
+    supported_types = ("application/dicom", "image/jpeg", "image/jpg", "image/png")
+    content_type = next((t for t in requested_types if t in supported_types), None)
+    if content_type is None:
+        raise DicomWebError(406, f"Unsupported contentType: use one of {', '.join(supported_types)}")
+
+    if content_type.startswith("image/"):
         has_pixel_data = (0x7FE0, 0x0010) in dataset or (0x7FE0, 0x0008) in dataset or (0x7FE0, 0x0009) in dataset
         if not has_pixel_data:
             raise HTTPException(status_code=400, detail="Instance does not contain pixel data to render")
@@ -565,6 +593,8 @@ def wado_uri_retrieve(
         return Response(content=img_bytes, media_type=media_type)
 
     target_ts = transfer_syntax or transfer_syntax_hyphen or transfer_syntax_snake
+    if target_ts:
+        target_ts = dicomweb_service.parse_transfer_syntax_header(query_param=target_ts)
     if target_ts:
         dataset = DicomGeneratorService.converted_to_transfer_syntax(dataset, target_ts)
 

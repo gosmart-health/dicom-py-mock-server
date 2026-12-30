@@ -75,20 +75,20 @@ TRANSFER_SYNTAX_MAP = {
 }
 
 
-def resolve_transfer_syntax(syntax_name: str | None) -> UID:
-    """Resolve a transfer syntax name, alias, or UID string to a pydicom UID."""
-    if not syntax_name or not str(syntax_name).strip():
-        return ExplicitVRLittleEndian
+def find_transfer_syntax(syntax_name: str) -> UID | None:
+    """Return the UID of a supported transfer syntax name, alias, or UID, or None."""
     name = str(syntax_name).strip().strip('"').strip("'")
     if name in TRANSFER_SYNTAX_MAP:
         return TRANSFER_SYNTAX_MAP[name]
     norm = name.upper().replace("-", "_").replace(" ", "_")
-    if norm in TRANSFER_SYNTAX_MAP:
-        return TRANSFER_SYNTAX_MAP[norm]
-    norm_no_under = norm.replace("_", "")
-    if norm_no_under in TRANSFER_SYNTAX_MAP:
-        return TRANSFER_SYNTAX_MAP[norm_no_under]
-    return ExplicitVRLittleEndian
+    return TRANSFER_SYNTAX_MAP.get(norm) or TRANSFER_SYNTAX_MAP.get(norm.replace("_", ""))
+
+
+def resolve_transfer_syntax(syntax_name: str | None) -> UID:
+    """Resolve a transfer syntax name, alias, or UID string to a pydicom UID."""
+    if not syntax_name or not str(syntax_name).strip():
+        return ExplicitVRLittleEndian
+    return find_transfer_syntax(syntax_name) or ExplicitVRLittleEndian
 
 
 MODALITY_STUDY_DESCRIPTIONS: dict[str, list[str]] = {
