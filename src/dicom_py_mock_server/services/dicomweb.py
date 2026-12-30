@@ -1120,6 +1120,35 @@ class DicomWebService:
     # STOW-RS (Store Instances) Implementation
     # ---------------------------------------------------------------------------
 
+    @staticmethod
+    def _split_multipart(body: bytes, boundary: bytes) -> list[bytes]:
+        """Split a MIME multipart body into part contents, preserving every content byte.
+
+        Only the line break that belongs to the following delimiter is removed (RFC 2046), because
+        binary content may itself end with bytes that look like whitespace.
+        """
+        first = re.search(rb"(?:\A|\n)--" + re.escape(boundary) + rb"[ \t]*(\r?\n)", body)
+        if first is None:
+            return []
+        eol = first.group(1)
+
+        # Prepend a line break so that a delimiter on the first line matches like any other
+        data = eol + body
+        delimiter = re.compile(
+            re.escape(eol + b"--" + boundary) + rb"(--)?[ \t]*(?=" + re.escape(eol) + rb"|\Z)",
+        )
+        matches = list(delimiter.finditer(data))
+
+        contents: list[bytes] = []
+        for idx, match in enumerate(matches):
+            if match.group(1):
+                break  # Closing delimiter: anything after it is not part of the payload
+            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(data)
+            part = data[match.end() : end]
+            _, blank_line, content = part.partition(eol + eol)
+            contents.append(content if blank_line else part[len(eol) :])
+        return contents
+
     def parse_stow_payload(self, body: bytes, content_type: str) -> list[Dataset]:
         """Parse DICOM datasets from a STOW-RS request body.
 
@@ -1135,27 +1164,7 @@ class DicomWebService:
         if boundary_match:
             raw_boundary = boundary_match.group(1) if boundary_match.group(1) is not None else boundary_match.group(2)
             boundary_bytes = raw_boundary.strip().encode("latin1")
-            delimiter = b"--" + boundary_bytes
-
-            parts = body.split(delimiter)
-            for raw_part in parts:
-                part = raw_part.strip()
-                if not part or part == b"--" or part.startswith(b"--"):
-                    continue
-
-                # Split headers and body
-                if b"\r\n\r\n" in part:
-                    _, _, part_body = part.partition(b"\r\n\r\n")
-                elif b"\n\n" in part:
-                    _, _, part_body = part.partition(b"\n\n")
-                else:
-                    part_body = part
-
-                if part_body.endswith(b"\r\n"):
-                    part_body = part_body[:-2]
-                elif part_body.endswith(b"\n"):
-                    part_body = part_body[:-1]
-
+            for part_body in self._split_multipart(body, boundary_bytes):
                 if not part_body:
                     continue
 
