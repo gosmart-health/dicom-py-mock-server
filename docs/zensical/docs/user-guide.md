@@ -7,11 +7,11 @@ Auto generate mock DICOM objects, serve via C-FIND, C-MOVE/GET, MWL SCP, and exp
 Zensical is in the `docs` dependency group. From the project root, preview or build the documentation with:
 
 ```bash
-uv run --group docs zensical serve -f docs/mkdocs/mkdocs.yml
-uv run --group docs zensical build --strict --clean -f docs/mkdocs/mkdocs.yml
+uv run --group docs zensical serve -f docs/zensical/zensical.toml
+uv run --group docs zensical build --strict --clean -f docs/zensical/zensical.toml
 ```
 
-The generated site is written to `docs/mkdocs/site/` and is configured for deployment at https://gosmart.health/docs/dicom-py-mock-server/.
+The generated site is written to `docs/zensical/site/` and is configured for deployment at https://gosmart.health/docs/dicom-py-mock-server/.
 
 > [!WARNING]
 > **SECURITY WARNING: NO AUTHENTICATION / AUTHORIZATION**
